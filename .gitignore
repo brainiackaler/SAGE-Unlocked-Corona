@@ -2,3 +2,10 @@
 *.exe
 *.zip
 RA3HighFps.ini
+
+# Local builds and installation records
+*.dll
+/corona/build/
+/corona/install-info.json
+/.venv/
+__pycache__/

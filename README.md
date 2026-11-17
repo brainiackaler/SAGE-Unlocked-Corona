@@ -1,110 +1,51 @@
-# SAGE Unlocked
+# SAGE Unlocked 日冕定制版
 
-*Formerly C&C FPS Unlocker.*
+红警 3 帧率解锁与单机开局自动视距。当前配置为 120 FPS、1.5 倍视距。进入对局后，扩展会按地图原生距离应用一次缩放，之后仍可用滚轮调整。联网及局域网对局沿用游戏原生视距。
 
-Play **Red Alert 3**, **Uprising**, **C&C 3: Tiberium Wars**, **Kane's Wrath**, **Battle for Middle-earth II** and **Rise of the Witch-king** at 60, 120, 165 or whatever your monitor does. Works on Windows and Linux. Free and open source.
+本仓库基于 TheeHorse 的 SAGE Unlocked v1.9.5（`0f443f4`），在该版本的提交历史上加入自动视距扩展 1.1。[上游版本](https://github.com/TheeHorse/SAGE-Unlocked/releases/tag/v1.9.5) · [上游使用说明](README.upstream.md) · [许可证](LICENSE)
 
-These games are locked to 30 fps and if you just unlock them the whole game speeds up. This keeps the game speed normal and only makes it smoother. No effect flicker either.
+| 想调整的部分 | 对应文件 |
+| --- | --- |
+| 帧率、特效计时、最大缩放范围 | [src/Unlocker.cs](src/Unlocker.cs) |
+| 开局自动视距的时机和倍率 | [corona/AutoZoom.cs](corona/AutoZoom.cs)、[corona/StartupZoom.cs](corona/StartupZoom.cs) |
+| 镜头诊断与本机配置示例 | [corona/TraceHooks.cs](corona/TraceHooks.cs)、[corona/SAGEUnlocked.ini](corona/SAGEUnlocked.ini) |
+| 游戏加载器与上游安装器 | [dll/proxy.c](dll/proxy.c)、[installer/setup.iss](installer/setup.iss) |
 
-![Setup window](docs/setup.png)
+## 构建
 
-## Install
+在 Windows 上从仓库根目录运行以下命令。脚本调用 32 位 .NET Framework 自带的 C# 编译器，将产物写入 `corona\build\`。
 
-Either way there's no launch option to set, you just play the game like normal (Steam, EA app, disc, whatever).
+```powershell
+.\corona\Build.ps1
+```
 
-**With the setup:** grab `SAGE-Unlocked-Setup.exe` from [Releases](../../releases) and run it. It finds your games, pick a frame rate and hit **Next**. If it doesn't find a game (EA app, Origin, disc in a weird spot) use **Add game folder...** and pick the game's install folder.
+| 构建产物 | 在红警 3 的 `Data` 目录中使用的文件名 |
+| --- | --- |
+| `SAGEAutoZoom.1.1.dll`，自动视距扩展 | `CnCFpsUnlocker.dll` |
+| `CnCFpsUnlocker.dll`，上游帧率核心 | `CnCFpsUnlocker.original.dll` |
 
-**By hand, no exe at all:** grab `SAGE-Unlocked.zip` from [Releases](../../releases) and copy the three files for your game next to the game's actual exe:
+## 安装与回退
 
-| Game | Files | Put them in |
-|---|---|---|
-| Red Alert 3 (1.12 / 1.13) | `d3d9.dll`, `CnCFpsUnlocker.dll`, `SAGEUnlocked.ini` | `<RA3>\Data\` |
-| Red Alert 3 Uprising | `d3d9.dll`, `CnCFpsUnlocker.dll`, `SAGEUnlocked.ini` | `<Uprising>\Data\` |
-| Tiberium Wars (1.10) | `dinput8.dll`, `CnCFpsUnlocker.dll`, `SAGEUnlocked.ini` | `<TW>\RetailExe\1.10\` |
-| Tiberium Wars (1.9, some mods use it) | `dinput8.dll`, `CnCFpsUnlocker.dll`, `SAGEUnlocked.ini` | `<TW>\RetailExe\1.9\` |
-| Kane's Wrath (1.3) | `dinput8.dll`, `CnCFpsUnlocker.dll`, `SAGEUnlocked.ini` | `<KW>\RetailExe\1.3\` |
-| Kane's Wrath (1.02: mods, EA app / Origin / disc) | `dinput8.dll`, `CnCFpsUnlocker.dll`, `SAGEUnlocked.ini` | `<KW>\RetailExe\1.2\` |
-| Battle for Middle-earth II (1.06) | `dinput8.dll`, `CnCFpsUnlocker.dll`, `SAGEUnlocked.ini` | `<BFME2>\` (next to `game.dat`) |
-| Rise of the Witch-king (2.02) | same 3 files (from the BFME2 folder in the zip) | `<RotWK>\` (next to `game.dat`) |
+1. 退出游戏。首次安装先按上游说明装好 SAGE Unlocked 1.9.5，将 `Data\SAGEUnlocked.ini` 和原版 `Data\CnCFpsUnlocker.dll` 备份。保留该版本的 `d3d9.dll` 加载器。[上游 1.9.5 下载](https://github.com/TheeHorse/SAGE-Unlocked/releases/tag/v1.9.5)
+2. 首次安装扩展时，将原版核心复制为 `CnCFpsUnlocker.original.dll`，再按上表放入自动视距扩展。更新已有扩展时，仅替换改动过的组件。备份中应始终保有原版核心。
+3. 在已有 INI 中设置 `fps=120`、`zoom=1.5`、`autozoom=1`、`autozoomtrace=0`。可按需修改 FPS，30 至 240 之间取 15 的倍数。下次进图后，`SAGEAutoZoom.log` 中的 `startup camera applied` 会记录实际应用距离。
 
-**Linux (Steam Proton / Wine):** same files, same folders as the table above. No launch option and no protontricks / dotnet48, Proton's own wine-mono is enough. If you set a launch option for an older version, clear it. Tested through Steam with Proton Experimental and Proton-CachyOS ([#16](../../issues/16)).
+将 `autozoom` 改为 `0` 并重启游戏，即可停用开局缩放。完整回退时退出游戏，将备份的原版核心复制回 `Data\CnCFpsUnlocker.dll`。已有 1.1 安装记录的电脑也可运行下列脚本，它会核对安装记录中的两个 SHA-256 再恢复原版。
 
-To change the fps run the setup again or edit `SAGEUnlocked.ini` (the zip has ready-made ones for each fps in `FPS presets`). To uninstall delete `d3d9.dll` / `dinput8.dll`.
+```powershell
+.\corona\Restore.ps1 -InstallInfoPath 'X:\备份目录\install-info.json'
+```
 
-**Updating?** Just install over the old version. Up to 1.9.4 the ini was called `RA3HighFps.ini`, the setup renames it for you and an old one still works if it's the only one there. Coming from v1.6 or older, clear the Steam launch option (right-click the game > Properties > Launch Options) or delete the old `RA3HighFps.exe`, otherwise the old version patches first and the new fixes don't run. The setup handles the exe for you.
+## 验证
 
-## What it fixes
+先在仓库根目录创建 Python 环境，再运行验证。脚本从本次编译的扩展生成测试数据，模拟开局镜头、联网跳过及手动滚轮，并检查原核心委托和停用开关。
 
-Unlocking the frame rate is the easy part. Lots of things in these games count drawn frames instead of time, so at 120 fps they'd run 4x fast or look choppy. These are fixed:
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install unicorn==2.1.4
+.\corona\Build.ps1 -Verify -Python .\.venv\Scripts\python.exe
+```
 
-- **Game speed:** game logic runs off the real clock, so the game stays at normal speed even when your PC can't hold the fps
-- **Smooth movement:** units, turrets turning, knocked over lamp posts falling
-- **Camera:** scrolling, numpad zoom and rotate, screen shake
-- **Effects:** particles, tracers, lasers, fades, blinking markers, unit flashes, all at normal speed and without the white flicker
-- **RA3 construction:** Soviet and Empire buildings build up at the right speed instead of popping up instantly
-- **Timers:** double tap to jump to a group, radar and marker timers
-- **TW / KW:** flamethrower crash, money tick sound, credit popups
-- **Replays:** fast forward works
+如需核对本地游戏版本，可在最后一条命令后加 `-GameFile 'X:\红警3\Data\ra3_1.12.game'`。这一步只读游戏文件。
 
-Every fix shows up by name in `SAGEUnlocked.log`. If one causes trouble you can turn it off on its own with `skip=` in the ini (e.g. `skip=turrets`).
-
-## Picking a frame rate
-
-Has to be a multiple of 15 (60, 75, 90, 120, 135, 165, 240...). The game ticks 15 times a second so every tick needs a whole number of frames or the speed drifts. 144hz monitor? Use 135. It won't go above your monitor's refresh rate anyway since the game can't draw faster than your screen.
-
-If you set 120 and only get 80 the game still runs at normal speed, it just looks a bit less smooth.
-
-## Known issues
-
-- **240 fps is experimental**, some people have had problems with it. If you're on a 240hz monitor and something's weird try 165 or 120
-- **The Soviet reactor flickers** in RA3. Looking into it
-- **BFME2 / RotWK** are newer and less tested than the C&C games. If something looks too fast, choppy or broken, open an issue with your `SAGEUnlocked.log` (it's in the game folder)
-- **BFME All In One Launcher / Competitive Arena** delete files they don't know from the game folder, so the mod's 3 files disappear after you play. Start the game with `lotrbfme2.exe` / `lotrbfme2ep1.exe` instead, or copy the files back each time
-- The RA3 power plant fog and the TW/KW Ion Cannon should be fixed but need confirming ([#4](../../issues/4), [#5](../../issues/5))
-
-## Something not working?
-
-Tested on the **Steam** versions (RA3 1.13, Uprising, Tiberium Wars 1.10, Kane's Wrath 1.3) on Windows and Linux. If it doesn't work on your copy or the game crashes, open an issue with your `SAGEUnlocked.log` (and `RA3HighFps.log` if there is one, the small dll writes crashes there). They're next to the game's exe (same folder as the dlls), or in `%TEMP%` if the game folder is read-only. The log says which fixes loaded and, if the game crashed, where, which helps me a lot.
-
-## Extras
-
-Stuff that isn't about frame rate. Off unless you turn it on in the setup (or the ini).
-
-- **Camera zoom-out (RA3):** lets you zoom out further (1.25x or 1.5x). Only in skirmish and campaign, online and LAN always use normal zoom so nobody gets an advantage. Further out, the game stops drawing the ground (and water) at the top of the screen on maps with big height differences, so 1.5x is the max.
-
-## Is it safe?
-
-- It doesn't touch any game files. The game loads the dll from its own folder like any other dll mod, the dll changes some timing code in the game's memory while it's starting, and that's it. No network code, nothing runs outside the game
-- The setup is optional and only copies files. If you don't want to run an exe, install by hand
-- Everything's built from the source here: [`src/Unlocker.cs`](src/Unlocker.cs) (the fixes, C#), [`installer/setup.iss`](installer/setup.iss) (the setup, made with [Inno Setup](https://jrsoftware.org/isinfo.php)) and [`dll/proxy.c`](dll/proxy.c) (the small `d3d9.dll` / `dinput8.dll`). Run `build-from-source.bat` to build the dll yourself with the C# compiler that comes with Windows, and `dll/build.bat` for the small dlls (needs MinGW)
-
-## How it works (short version)
-
-These games use the number 30 for two different things: how often they draw a frame, and as a clock for effects (particles count time in 30ths of a second). Old unlock methods change both, so particles get birth times from the "future" and you get huge white or colored flashes whenever something shoots, especially near water. This only changes the first one, then goes through everything else that counted drawn frames and puts it back on a 30 Hz or real-time clock.
-
-It finds what to patch by what the code does instead of hardcoded addresses, which is why the same dll works for all these games and versions.
-
-The full story, including how I tracked down the flicker with a frame by frame graphics capture, is in [docs/TECHNICAL.md](docs/TECHNICAL.md).
-
-## What about other C&C games?
-
-- **Generals / Zero Hour**: logic and rendering use the same clock so this trick doesn't work. Check out [TheSuperHackers/GeneralsGameCode](https://github.com/TheSuperHackers/GeneralsGameCode), they work from EA's released source
-- **Red Alert 2 / Tiberian Sun**: totally different engine, same problem
-- **BFME1**: not yet. It runs on the older Generals engine where the game logic is tied to the frame rate, so it needs a different approach than BFME2 and RotWK
-
-## Older versions and mods
-
-Since the game loads the dll itself, mods and older versions just work the normal way: `-ui` (the RA3 launcher window), `-runver 1.12`, `-modConfig "...\mod.skudef"` and mod launchers like GenEvo's all still get the fps fix. RA3 1.12 and 1.13 both live in `Data\`, so one install covers both.
-
-## Credits
-
-- [red-alert-3-60fps-mod](https://github.com/isma3iloiso/red-alert-3-60fps-mod) by isma3iloiso, their patch notes pointed me at the render fps value in the first place
-- [CNCStuff/cnc3_fps_patch](https://github.com/CNCStuff/cnc3_fps_patch), which found many of the C&C3 fixes (frame limiter, scroll, numpad camera, effects, anim timing)
-- [apitrace](https://github.com/apitrace/apitrace), couldn't have found the flicker without it
-- Not affiliated with EA. Command & Conquer, Red Alert and Tiberium are trademarks of Electronic Arts
-
-GPL v3 (see LICENSE). Use it, share it, change it, but anything built from this code has to stay open source under the same license and keep the credit. Versions up to v1.5 were MIT.
-
-If this made your game better and you want to say thanks, you can [buy me a coffee](https://buymeacoffee.com/sageeunloc0).
-
-- TheeHorse
+1.1 版曾在红警 3 1.12、日冕 3.259 的卡巴纳和原始神庙单机遭遇战中实测，两局都在第 3 个逻辑帧将距离从 600 调到 900。第一局随后用滚轮拉近到约 827.48，第二局关闭详细诊断后，经过 17802 次镜头更新仍为 900。红警 3 1.13 已核对游戏文件特征，实机开局记录来自 1.12。[实机验证记录](corona/tests/live-verification-1.1.json)
