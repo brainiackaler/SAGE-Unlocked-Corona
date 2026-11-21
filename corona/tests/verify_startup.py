@@ -56,3 +56,16 @@ assert run('frame',attempts=30)==(550.,0,0,30,825.),'failed setter keeps retryin
 print('PASS: reset only arms startup; waits until logic frame 3; applies once via native setter')
 print('PASS: main menu/loading/cinematic/network/wrong view/null clock do not apply; manual zoom remains free')
 print('PASS: retry limit, registers, flags, stack, x87 and all XMM registers preserved')
+
+expiry_cpu = Uc(UC_ARCH_X86, UC_MODE_32)
+for address in (STUB, CLOCK, STACK):
+    expiry_cpu.mem_map(address, 0x1000)
+expiry_cpu.mem_write(STUB, ROOT.joinpath('particle-expiry-stub.bin').read_bytes())
+for clock_ms, remaining_ms in ((0, 0), (28, 0), (29, 0), (30, 1), (2000, 1971)):
+    expiry_cpu.mem_write(CLOCK, u32(clock_ms))
+    expiry_cpu.mem_write(STACK, u32(STUB + 0x100))
+    expiry_cpu.reg_write(UC_X86_REG_ESP, STACK)
+    expiry_cpu.emu_start(STUB, STUB + 0x100, count=20)
+    assert expiry_cpu.reg_read(UC_X86_REG_EAX) == remaining_ms, clock_ms
+    assert expiry_cpu.reg_read(UC_X86_REG_ESP) == STACK + 4
+print('PASS: particle cleanup uses the adjusted clock and clamps startup time to zero')

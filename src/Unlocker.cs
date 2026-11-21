@@ -82,7 +82,7 @@ static class Program
         return true;
     }
 
-    static void AppendLog(string dir, string text)
+    internal static void AppendLog(string dir, string text)
     {
         try { File.AppendAllText(Path.Combine(Path.GetTempPath(), LogName), text); } catch { }
         try { File.AppendAllText(Path.Combine(dir, LogName), text); } catch { }
@@ -127,7 +127,10 @@ static class Program
             List<uint> pacing = FindPacingSites(img, render, render - 4);
             if (pacing.Count > 0 && BitConverter.ToUInt32(Read(proc, pacing[0], 4), 0) != BitConverter.ToUInt32(img, (int)(pacing[0] - ImageBase)))
                 return 2;
-            ApplyPatches(proc, img, fps, zoom, true, null, false);
+            string name = Path.GetFileName(exe);
+            bool ra3 = name.Equals("ra3_1.12.game", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("ra3_1.13.game", StringComparison.OrdinalIgnoreCase);
+            ApplyPatches(proc, img, fps, zoom, true, null, false, ra3 ? dir : null);
             WriteLog(dir, DateTime.Now + "  SAGE Unlocked " + Version + ", " + how + ", fps=" + fps + ", zoom=" + zoom +
                 (skip != "" ? ", skip=" + skip : "") + ", exe=" + Path.GetFileName(exe) + "\r\n" + found + "\r\n" + patched + "\r\n");
             return 1;
@@ -202,7 +205,7 @@ static class Program
     static bool On(string name) { return !skip.Split(',').Select(s => s.Trim()).Contains(name); }
 
     // proc isn't used, it's always our own process (kept so the patch functions read the same as before)
-    static List<uint> ApplyPatches(IntPtr proc, byte[] img, int fps, float zoom, bool throttlePfx, string extra, bool ticks)
+    static List<uint> ApplyPatches(IntPtr proc, byte[] img, int fps, float zoom, bool throttlePfx, string extra, bool ticks, string particleGlowDir)
     {
         newTickFlag = 0; modeCheckFn = 0;
         uint render = FindRenderFps(img);
@@ -310,8 +313,13 @@ static class Program
         if (On("audio") && audioSlot != 0 && fps > 30) PatchAudioUpdate(proc, audioSlot, audioFn, fps, (uint)mem, (uint)mem + 0x11C0, (uint)mem + 0x1200);
         if (On("floattext") && floatText != null && fps > 30) PatchFloatingText(proc, floatText, (uint)mem, (uint)mem + 0x1240);
         if (On("models") && modelStep != 0) Redirect(proc, new List<uint> { modelStep }, (uint)mem + 0x10);   // 1/fps instead of 1/30
+        string particleGlow = "";
         if (On("particles") && throttlePfx && pfxSite != 0)
+        {
             ThrottleParticles(proc, pfxSite, pfxSim, (uint)mem, (uint)mem + 8, (uint)mem + 0x40);
+            if (proc == IntPtr.Zero && particleGlowDir != null && fps > 30 && On("pfxglow"))
+                particleGlow = PatchParticleGlow(img, render, fps, (uint)mem, particleGlowDir);
+        }
         if (realClockFn != 0) UseRealClock(proc, (uint)mem);
         FlushCode(proc);
 
@@ -322,6 +330,7 @@ static class Program
             "\r\nsites: fps " + hex(sites) + " | fades " + hex(fades) + " | anim2d " + hex(anim2d) + " | construction " + hex(new[] { unpack }) +
             " | limiter " + hex(new[] { limiter }) + " | scroll " + hex(new[] { scrollSlot }) + " | zoom " + hex(new[] { zoomSite }) +
             " | interp " + hex(interpWindow) + " | models " + hex(new[] { modelStep }) + " | particles " + hex(new[] { pfxSite }) +
+            particleGlow +
             (schedSite != null ? " | sched " + hex(new[] { schedSite.Advance, schedSite.Exit }) : "") +
             (modeCheckFn != 0 ? " | newtick " + hex(new[] { modeCheckFn }) : "") +
             (schedSite != null && schedSite.FfGlobal != 0 ? " | ffwd 0x" + schedSite.FfGlobal.ToString("X") + "+" + schedSite.FfOff.ToString("X") : "") +
@@ -2290,6 +2299,103 @@ static class Program
         return site;
     }
 
+    // GPU particles expire on the W3D effect clock between two 30 Hz simulation updates.
+    // Carry the fractional milliseconds, then extend the CPU and shader lifetimes by the same
+    // amount so a short-lived glow lasts until the next particle takes over.
+    // Adapted from TheeHorse/SAGE-Unlocked commits 2cc33ec and a8e9b65 (issue #29).
+    static string PatchParticleGlow(byte[] img, uint render, int fps, uint mem, string dir)
+    {
+        uint time, expiry = FindParticleExpiry(img, render, out time);
+        if (expiry == 0)
+            return " | particle glow: expiry signature missing";
+        ClockSites clock = FindEffectClock(img, render);
+        if (clock == null)
+            return " | particle glow: effect clock signature missing";
+
+        float slack = 1f - 15f / fps; // 30 Hz particle frames, halfway between the adjacent drawn frames
+        uint stub = mem + 0x15C0;
+        byte[] expiryCode = MakeParticleExpiryStub(stub, time, (uint)(slack * (1000f / 30f)));
+        string error;
+        try { error = ParticleShaderHook.Install(dir, slack); }
+        catch (Exception e) { error = e.Message; }
+        if (error != null)
+            return " | particle glow: " + error;
+
+        PatchEffectClock(clock, mem, mem + 0x1600);
+        Write(IntPtr.Zero, stub, expiryCode);
+        Write(IntPtr.Zero, expiry, new byte[] { 0xE8 }.Concat(BitConverter.GetBytes(stub - (expiry + 5))).ToArray());
+        return " | particle glow: expiry 0x" + expiry.ToString("X") + ", clock 0x" + clock.Add.ToString("X");
+    }
+
+    static byte[] MakeParticleExpiryStub(uint stub, uint time, uint slackMs)
+    {
+        var expiryClock = new Asm(stub);
+        expiryClock.E(0xA1); expiryClock.D(time);    // mov eax, [W3D time in ms]
+        expiryClock.E(0x2D); expiryClock.D(slackMs); // sub eax, slack in ms
+        expiryClock.J(0x73, "done");                 // Clamp to zero before RA3 treats the time as unsigned.
+        expiryClock.E(0x33, 0xC0);
+        expiryClock.L("done");
+        expiryClock.E(0xC3);
+        return expiryClock.Done(0x20);                // mem + 0x15C0 through +0x15DF
+    }
+
+    static uint FindParticleExpiry(byte[] img, uint render, out uint time)
+    {
+        time = 0;
+        uint match = FindUnique(img, "51 56 8B F1 E8 ?? ?? ?? ?? 0F AF 05 ?? ?? ?? ?? 85 C0 89 44 24 04 DB 44 24 04");
+        if (match == 0 || BitConverter.ToUInt32(img, (int)(match - ImageBase) + 12) != render)
+            return 0;
+        uint call = match + 4;
+        int reader = (int)(CallTarget(img, call) - ImageBase);
+        if (reader < 0 || reader > img.Length - 6 || img[reader] != 0xA1 || img[reader + 5] != 0xC3)
+            return 0;
+        time = BitConverter.ToUInt32(img, reader + 1);
+        return time >= ImageBase && time - ImageBase <= img.Length - 4 ? call : 0;
+    }
+
+    class ClockSites { public uint Add, CatchUp, Clock; }
+
+    static ClockSites FindEffectClock(byte[] img, uint render)
+    {
+        Func<uint, uint> dw = va => BitConverter.ToUInt32(img, (int)(va - ImageBase));
+        uint init = FindUnique(img, "B8 E8 03 00 00 33 D2 F7 35 ?? ?? ?? ?? A3 ?? ?? ?? ?? C3");
+        if (init == 0 || dw(init + 9) != render) return null;
+        uint frameMs = dw(init + 14);
+        uint add = FindUnique(img, "A1 ?? ?? ?? ?? 03 05 ?? ?? ?? ?? 50 A3 ?? ?? ?? ?? E8");
+        if (add == 0) return null;
+        uint clock = dw(add + 1);
+        if (dw(add + 7) != frameMs || dw(add + 13) != clock) return null;
+        uint cu = FindUnique(img, "8B 0D ?? ?? ?? ?? A1 ?? ?? ?? ?? 0F AF CE 03 C1 50 A3");
+        if (cu != 0 && dw(cu + 2) == frameMs && dw(cu + 7) == clock && dw(cu + 18) == clock)
+            return new ClockSites { Add = add + 5, CatchUp = cu, Clock = clock };
+        return null;
+    }
+
+    static void PatchEffectClock(ClockSites c, uint fpsVa, uint at)
+    {
+        uint rem = at, frameStub = at + 0x10, catchUpStub = at + 0x40;
+        Write(IntPtr.Zero, rem, BitConverter.GetBytes(0u));
+        // eax = clock: eax += (rem + 1000) / fps, remainder back to rem
+        var frame = new Asm(frameStub);
+        frame.E(0x51, 0x52, 0x8B, 0xC8, 0xA1); frame.D(rem);
+        frame.E(0x05); frame.D(1000);
+        frame.E(0x33, 0xD2, 0xF7, 0x35); frame.D(fpsVa);
+        frame.E(0x89, 0x15); frame.D(rem);
+        frame.E(0x03, 0xC1, 0x5A, 0x59, 0xC3);
+        Write(IntPtr.Zero, frameStub, frame.Done(0x30));
+        Write(IntPtr.Zero, c.Add, new byte[] { 0xE8 }.Concat(BitConverter.GetBytes(frameStub - (c.Add + 5))).Concat(new byte[] { 0x90 }).ToArray());
+        // catch-up for esi frames: ecx = (rem + 1000 * esi) / fps, eax = clock
+        var catchUp = new Asm(catchUpStub);
+        catchUp.E(0x52, 0x69, 0xC6); catchUp.D(1000);
+        catchUp.E(0x03, 0x05); catchUp.D(rem);
+        catchUp.E(0x33, 0xD2, 0xF7, 0x35); catchUp.D(fpsVa);
+        catchUp.E(0x89, 0x15); catchUp.D(rem);
+        catchUp.E(0x8B, 0xC8, 0x5A, 0xA1); catchUp.D(c.Clock);
+        catchUp.E(0xC3);
+        Write(IntPtr.Zero, catchUpStub, catchUp.Done(0x30));
+        Write(IntPtr.Zero, c.CatchUp, new byte[] { 0xE8 }.Concat(BitConverter.GetBytes(catchUpStub - (c.CatchUp + 5))).Concat(Enumerable.Repeat((byte)0x90, 9)).ToArray());
+    }
+
     // every "mov eax,[ecx] / call [eax+74h]" (GameClient::getFrame) in our own stubs becomes "call realclock" (same 5
     // bytes), so the 30 hz clocks of fades, 2d anims, pulses, blinks and turrets run on real time
     static void UseRealClock(IntPtr proc, uint mem)
@@ -2438,6 +2544,362 @@ static class Program
     static extern bool ReadProcessMemory(IntPtr h, IntPtr addr, byte[] buf, UIntPtr size, out UIntPtr read);
     [DllImport("kernel32.dll")] static extern bool FlushInstructionCache(IntPtr h, IntPtr addr, UIntPtr size);
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+}
+
+// GPU particles use time in 30 Hz frames. RA3's shader hides a particle as soon as its age
+// exceeds the lifetime. Leave its motion on the render clock, allow it to draw for the extra
+// fraction of a frame, and hold its colour at the last valid point of the curve.
+static class ParticleShader
+{
+    const int Add = 2, Multiply = 5, Reciprocal = 6, Min = 10, LessThan = 12;
+    const int Define = 0x51, Comment = 0xFFFE, End = 0xFFFF;
+    const int Temp = 0, Input = 1, Constant = 2, SlackConstant = 255;
+
+    static int RegisterType(uint token) { return (int)(((token >> 28) & 7) | ((token >> 8) & 0x18)); }
+    static int RegisterNumber(uint token) { return (int)(token & 0x7FF); }
+    static int SourceModifier(uint token) { return (int)((token >> 24) & 0xF); }
+    static bool Relative(uint token) { return (token & 0x2000) != 0; }
+    static int Replicate(int component) { return component | component << 2 | component << 4 | component << 6; }
+
+    // Match a single component such as .x or .w.
+    static int SourceComponent(uint token)
+    {
+        int swizzle = (int)((token >> 16) & 0xFF);
+        int component = swizzle & 3;
+        return swizzle == Replicate(component) ? component : -1;
+    }
+
+    static int DestComponent(uint token)
+    {
+        int mask = (int)((token >> 16) & 0xF);
+        for (int component = 0; component < 4; component++)
+            if (mask == 1 << component) return component;
+        return -1;
+    }
+
+    static uint Register(int type, int number)
+    {
+        return 0x80000000u | (uint)(type & 7) << 28 | (uint)(type & 0x18) << 8 | (uint)number;
+    }
+
+    static uint Dest(int type, int number, int component)
+    {
+        return Register(type, number) | 1u << (16 + component);
+    }
+
+    static uint Source(int type, int number, int component, bool negate)
+    {
+        return Register(type, number) | (uint)Replicate(component) << 16 | (negate ? 1u << 24 : 0);
+    }
+
+    static uint Opcode(int code, int length) { return (uint)code | (uint)length << 24; }
+
+    static bool IsSource(uint token, int type, int number, int component, int modifier = 0)
+    {
+        return !Relative(token) && RegisterType(token) == type && RegisterNumber(token) == number
+            && SourceComponent(token) == component && SourceModifier(token) == modifier;
+    }
+
+    internal static bool SupportedVersion(uint version)
+    {
+        return version == 0xFFFE0200 || version == 0xFFFE0201 || version == 0xFFFE0300;
+    }
+
+    class Instruction { public int Offset, Opcode, Length; }
+
+    internal static uint[] Edit(uint[] tokens, float slack)
+    {
+        if (tokens.Length < 2 || !SupportedVersion(tokens[0]) || tokens[tokens.Length - 1] != End)
+            return null;
+
+        var instructions = new List<Instruction>();
+        for (int i = 1; i < tokens.Length - 1;)
+        {
+            int opcode = (int)(tokens[i] & 0xFFFF);
+            int length = opcode == Comment ? (int)((tokens[i] >> 16) & 0x7FFF) : (int)((tokens[i] >> 24) & 0xF);
+            if (opcode == End || i + length >= tokens.Length - 1)
+                return null;
+            if (opcode != Comment)
+            {
+                instructions.Add(new Instruction { Offset = i, Opcode = opcode, Length = length });
+                for (int k = 1; k <= length; k++)
+                {
+                    uint operand = tokens[i + k];
+                    if ((operand & 0x80000000) != 0 && RegisterType(operand) == Constant && RegisterNumber(operand) >= 250)
+                        return null;
+                }
+            }
+            i += 1 + length;
+        }
+
+        // age: add rA.a, cT.x, -v1.w
+        Instruction age = null;
+        foreach (var instruction in instructions)
+        {
+            if (instruction.Opcode != Add || instruction.Length != 3) continue;
+            int i = instruction.Offset;
+            if (RegisterType(tokens[i + 1]) != Temp || DestComponent(tokens[i + 1]) < 0) continue;
+
+            uint clock;
+            if (IsSource(tokens[i + 2], Input, 1, 3, 1)) clock = tokens[i + 3];
+            else if (IsSource(tokens[i + 3], Input, 1, 3, 1)) clock = tokens[i + 2];
+            else continue;
+            if (RegisterType(clock) != Constant || SourceModifier(clock) != 0 || Relative(clock)) continue;
+            if (age != null) return null;
+            age = instruction;
+        }
+        if (age == null) return null;
+        int ageRegister = RegisterNumber(tokens[age.Offset + 1]);
+        int ageComponent = DestComponent(tokens[age.Offset + 1]);
+
+        Instruction expires = null, reciprocal = null, normalizedAge = null;
+        foreach (var instruction in instructions)
+        {
+            int i = instruction.Offset;
+            if (i <= age.Offset || instruction.Length < 2) continue;
+            if (RegisterType(tokens[i + 1]) != Temp || DestComponent(tokens[i + 1]) < 0) continue;
+
+            if (expires == null && instruction.Opcode == LessThan && instruction.Length == 3
+                && IsSource(tokens[i + 2], Input, 0, 3) && IsSource(tokens[i + 3], Temp, ageRegister, ageComponent))
+                expires = instruction;
+            else if (reciprocal == null && instruction.Opcode == Reciprocal && instruction.Length == 2
+                     && IsSource(tokens[i + 2], Input, 0, 3))
+                reciprocal = instruction;
+            else if (reciprocal != null && normalizedAge == null && instruction.Opcode == Multiply && instruction.Length == 3)
+            {
+                uint lifetimeInverse = tokens[reciprocal.Offset + 1];
+                int number = RegisterNumber(lifetimeInverse), component = DestComponent(lifetimeInverse);
+                uint left = tokens[i + 2], right = tokens[i + 3];
+                if ((IsSource(left, Temp, ageRegister, ageComponent) && IsSource(right, Temp, number, component))
+                    || (IsSource(right, Temp, ageRegister, ageComponent) && IsSource(left, Temp, number, component)))
+                    normalizedAge = instruction;
+            }
+        }
+        if (normalizedAge == null) return null;
+
+        // def c255, slack, 1, 0, 0
+        var patched = new List<uint> { tokens[0], Opcode(Define, 5), Register(Constant, SlackConstant) | 0xFu << 16,
+            BitConverter.ToUInt32(BitConverter.GetBytes(slack), 0), 0x3F800000, 0, 0 };
+        for (int i = 1; i < tokens.Length; i++)
+        {
+            if (expires != null && i == expires.Offset)
+            {
+                int number = RegisterNumber(tokens[i + 1]), component = DestComponent(tokens[i + 1]);
+                // Compare lifetime with age - slack, preserving the actual age used by the rest of the shader.
+                patched.Add(Opcode(Add, 3));
+                patched.Add(Dest(Temp, number, component));
+                patched.Add(Source(Temp, ageRegister, ageComponent, false));
+                patched.Add(Source(Constant, SlackConstant, 0, true));
+                patched.Add(tokens[i]);
+                patched.Add(tokens[i + 1]);
+                patched.Add(tokens[i + 2]);
+                patched.Add(Source(Temp, number, component, false));
+                i += 3;
+                continue;
+            }
+
+            patched.Add(tokens[i]);
+            if (i == normalizedAge.Offset)
+            {
+                for (int k = 1; k <= normalizedAge.Length; k++) patched.Add(tokens[i + k]);
+                // Clamp age / lifetime to 1, including on the lower quality shader without a GPU expiry check.
+                int number = RegisterNumber(tokens[i + 1]), component = DestComponent(tokens[i + 1]);
+                patched.Add(Opcode(Min, 3));
+                patched.Add(Dest(Temp, number, component));
+                patched.Add(Source(Temp, number, component, false));
+                patched.Add(Source(Constant, SlackConstant, 1, false));
+                i += normalizedAge.Length;
+            }
+        }
+        return patched.ToArray();
+    }
+}
+
+
+
+// the particle shader edit needs the shaders as the game creates them: the game's Direct3DCreate9 import ->
+// IDirect3D9::CreateDevice (slot 16) -> IDirect3DDevice9::CreateVertexShader (slot 91). only that one call is hooked,
+// every shader that isn't a known particle shader goes through untouched, and if the edited one is refused the
+// original is created instead
+static class ParticleShaderHook
+{
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate IntPtr Create9Fn(uint sdk);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int CreateDeviceFn(IntPtr self, uint adapter, uint type, IntPtr wnd, uint flags, IntPtr pp, IntPtr ppDev);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] delegate int CreateVSFn(IntPtr self, IntPtr func, IntPtr ppShader);
+    // kept in statics so the GC never collects a delegate the game still calls
+    static Create9Fn origCreate9, hookCreate9;
+    static CreateDeviceFn origCreateDevice, hookCreateDevice;
+    static CreateVSFn origCreateVS, hookCreateVS;
+    static IntPtr hookDevicePtr, hookVSPtr;
+    static float slack;
+    static int edited, refused, seenVS;
+    static IntPtr codeHook;
+    static string lastError = "";
+
+    // null = hooked, else why not
+    public static string Install(string dir, float pfxSlack)
+    {
+        slack = pfxSlack;
+        IntPtr slot = FindImport("d3d9.dll", "Direct3DCreate9");
+        if (slot == IntPtr.Zero) return "no Direct3DCreate9 import";
+        origCreate9 = (Create9Fn)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(slot), typeof(Create9Fn));
+        hookCreate9 = Create9Hook; hookCreateDevice = CreateDeviceHook; hookCreateVS = CreateVSHook;
+        hookDevicePtr = Marshal.GetFunctionPointerForDelegate(hookCreateDevice);
+        hookVSPtr = Marshal.GetFunctionPointerForDelegate(hookCreateVS);
+        WritePtr(slot, Marshal.GetFunctionPointerForDelegate(hookCreate9));
+        // Report driver acceptance after the initial shaders have loaded.
+        IntPtr mine9 = Marshal.ReadIntPtr(slot);
+        new Thread(() =>
+        {
+            Thread.Sleep(15000);
+            string report = "particle shaders: vertex shaders " + seenVS + ", edited " + edited;
+            if (refused > 0) report += ", refused " + refused;
+            if (edited == 0 && Marshal.ReadIntPtr(slot) != mine9) report += ", import hook replaced";
+            if (codeHook != IntPtr.Zero && Marshal.ReadByte(codeHook) != 0xE9) report += ", code hook replaced";
+            if (lastError != "") report += ", error: " + lastError;
+            Program.AppendLog(dir, report + "\r\n");
+        }) { IsBackground = true }.Start();
+        return null;
+    }
+
+    static IntPtr Create9Hook(uint sdk)
+    {
+        IntPtr d3d = origCreate9(sdk);
+        try
+        {
+            if (d3d != IntPtr.Zero)
+            {
+                IntPtr s = Marshal.ReadIntPtr(d3d) + 16 * 4, cur = Marshal.ReadIntPtr(s);
+                if (cur != hookDevicePtr && origCreateDevice == null)
+                {
+                    origCreateDevice = (CreateDeviceFn)Marshal.GetDelegateForFunctionPointer(cur, typeof(CreateDeviceFn));
+                    WritePtr(s, hookDevicePtr);
+                }
+            }
+        }
+        catch (Exception x) { lastError = "create9: " + x.Message; }
+        return d3d;
+    }
+
+    static int CreateDeviceHook(IntPtr self, uint adapter, uint type, IntPtr wnd, uint flags, IntPtr pp, IntPtr ppDev)
+    {
+        int hr = origCreateDevice(self, adapter, type, wnd, flags, pp, ppDev);
+        try
+        {
+            if (hr >= 0 && ppDev != IntPtr.Zero && Marshal.ReadIntPtr(ppDev) != IntPtr.Zero)
+            {
+                IntPtr s = Marshal.ReadIntPtr(Marshal.ReadIntPtr(ppDev)) + 91 * 4, cur = Marshal.ReadIntPtr(s);
+                if (cur != hookVSPtr && origCreateVS == null)
+                {
+                    // the device's vtable is a per-device copy that d3d9 rewrites later, so a slot hook gets lost after
+                    // the first few shaders. hook the function itself: windows' d3d9 starts it with push imm8 / mov
+                    // eax,imm32 (7 bytes, no addresses), which move to a trampoline as they are. anything else
+                    // (dxvk, other builds): the slot hook
+                    var b = new byte[7]; Marshal.Copy(cur, b, 0, 7);
+                    IntPtr tramp = b[0] == 0x6A && b[2] == 0xB8 ? VirtualAlloc(IntPtr.Zero, (UIntPtr)16, 0x3000, 0x40) : IntPtr.Zero;
+                    if (tramp != IntPtr.Zero)
+                    {
+                        var t = new byte[12]; Array.Copy(b, t, 7);
+                        t[7] = 0xE9; Array.Copy(BitConverter.GetBytes((int)((long)cur + 7 - ((long)tramp + 12))), 0, t, 8, 4);
+                        Marshal.Copy(t, 0, tramp, 12);
+                        origCreateVS = (CreateVSFn)Marshal.GetDelegateForFunctionPointer(tramp, typeof(CreateVSFn));
+                        var j = new byte[7]; j[0] = 0xE9; Array.Copy(BitConverter.GetBytes((int)((long)hookVSPtr - ((long)cur + 5))), 0, j, 1, 4); j[5] = 0x90; j[6] = 0x90;
+                        uint old;
+                        if (!VirtualProtect(cur, (UIntPtr)7, 0x40, out old)) throw new Exception("couldn't unprotect CreateVertexShader");
+                        Marshal.Copy(j, 0, cur, 7);
+                        VirtualProtect(cur, (UIntPtr)7, old, out old);
+                        FlushInstructionCache(GetCurrentProcess(), cur, (UIntPtr)7);
+                        codeHook = cur;
+                    }
+                    else
+                    {
+                        origCreateVS = (CreateVSFn)Marshal.GetDelegateForFunctionPointer(cur, typeof(CreateVSFn));
+                        WritePtr(s, hookVSPtr);
+                    }
+                }
+            }
+        }
+        catch (Exception x) { lastError = "device: " + x.Message; }
+        return hr;
+    }
+
+    static int CreateVSHook(IntPtr self, IntPtr func, IntPtr ppShader)
+    {
+        uint[] e = null;
+        Interlocked.Increment(ref seenVS);
+        try
+        {
+            uint[] t = ReadShader(func);
+            if (t != null) e = ParticleShader.Edit(t, slack);
+        }
+        catch (Exception x) { e = null; lastError = "shader: " + x.Message; }
+        if (e != null)
+        {
+            var h = GCHandle.Alloc(e, GCHandleType.Pinned);
+            try
+            {
+                int hr = origCreateVS(self, h.AddrOfPinnedObject(), ppShader);
+                if (hr >= 0) { Interlocked.Increment(ref edited); return hr; }
+                Interlocked.Increment(ref refused);
+            }
+            finally { h.Free(); }
+        }
+        return origCreateVS(self, func, ppShader);
+    }
+
+    // a vertex shader's tokens up to and including the end token; null for anything that isn't vs_2_0 / vs_2_x / vs_3_0
+    static uint[] ReadShader(IntPtr f)
+    {
+        if (f == IntPtr.Zero) return null;
+        uint v = (uint)Marshal.ReadInt32(f);
+        if (!ParticleShader.SupportedVersion(v)) return null;
+        int i = 1;
+        while (i < 0x10000)
+        {
+            uint tok = (uint)Marshal.ReadInt32(f, i * 4);
+            if (tok == 0x0000FFFF) { i++; break; }
+            i += 1 + (int)((tok & 0xFFFF) == 0xFFFE ? (tok >> 16) & 0x7FFF : (tok >> 24) & 0xF);
+        }
+        if (i >= 0x10000) return null;
+        var t = new uint[i];
+        for (int k = 0; k < i; k++) t[k] = (uint)Marshal.ReadInt32(f, k * 4);
+        return t;
+    }
+
+    // the exe's import address table slot for dll!fn (the game itself, not a dll)
+    static IntPtr FindImport(string dll, string fn)
+    {
+        IntPtr b = Process.GetCurrentProcess().MainModule.BaseAddress;
+        int pe = Marshal.ReadInt32(b, 0x3C), imp = Marshal.ReadInt32(b, pe + 0x80);
+        if (imp == 0) return IntPtr.Zero;
+        for (int d = imp; Marshal.ReadInt32(b, d + 12) != 0; d += 20)
+        {
+            if (!string.Equals(Marshal.PtrToStringAnsi(b + Marshal.ReadInt32(b, d + 12)), dll, StringComparison.OrdinalIgnoreCase)) continue;
+            int names = Marshal.ReadInt32(b, d), iat = Marshal.ReadInt32(b, d + 16);
+            if (names == 0) return IntPtr.Zero;
+            for (int k = 0; ; k++)
+            {
+                int e = Marshal.ReadInt32(b, names + k * 4);
+                if (e == 0) break;
+                if (e < 0) continue;   // by ordinal
+                if (Marshal.PtrToStringAnsi(b + e + 2) == fn) return b + iat + k * 4;
+            }
+        }
+        return IntPtr.Zero;
+    }
+
+    static void WritePtr(IntPtr at, IntPtr v)
+    {
+        uint old;
+        if (!VirtualProtect(at, (UIntPtr)4, 0x04, out old)) throw new Exception("couldn't unprotect 0x" + at.ToString("X"));
+        Marshal.WriteIntPtr(at, v);
+        VirtualProtect(at, (UIntPtr)4, old, out old);
+    }
+
+    [DllImport("kernel32.dll")] static extern IntPtr VirtualAlloc(IntPtr addr, UIntPtr size, uint type, uint protect);
+    [DllImport("kernel32.dll")] static extern bool FlushInstructionCache(IntPtr h, IntPtr addr, UIntPtr size);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool VirtualProtect(IntPtr addr, UIntPtr size, uint protect, out uint old);
 }
 
 // for the drop-in dll (ExecuteInDefaultAppDomain wants static int Method(string))
