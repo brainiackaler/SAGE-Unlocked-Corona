@@ -30,6 +30,8 @@
 
 ## 安装与回退
 
+[下载已通过验证的 Windows 构建包](https://github.com/brainiackaler/SAGE-Unlocked-Corona/releases/latest/download/SAGE-Unlocked-Corona.zip)。解压后按上表安装两个 DLL。
+
 1. 退出游戏。首次安装先按上游说明装好 SAGE Unlocked 1.9.5，将 `Data\SAGEUnlocked.ini` 和原版 `Data\CnCFpsUnlocker.dll` 备份。保留该版本的 `d3d9.dll` 加载器。[上游 1.9.5 下载](https://github.com/TheeHorse/SAGE-Unlocked/releases/tag/v1.9.5)
 2. 按上表安装构建产物。已安装自动视距 1.1 的玩家只需备份并替换 `Data\CnCFpsUnlocker.original.dll` 即可更新帧率核心。
 3. 在已有 INI 中设置 `fps=120`、`zoom=1.5`、`autozoom=1`、`autozoomtrace=0`。可按需修改 FPS，30 至 240 之间取 15 的倍数。下次进图后，`SAGEAutoZoom.log` 中的 `startup camera applied` 会记录实际应用距离。
