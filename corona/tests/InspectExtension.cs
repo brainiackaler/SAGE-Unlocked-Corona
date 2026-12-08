@@ -14,6 +14,7 @@ public static class InspectExtension
         }
         try
         {
+            VerifyRepairDefaults();
             string output = args[0];
             File.WriteAllBytes(Path.Combine(output, "reset-stub.bin"),
                 AutoZoom.MakeStub(0x900000, 0xA00000));
@@ -68,6 +69,15 @@ public static class InspectExtension
     }
 
     const BindingFlags StaticMethods = BindingFlags.NonPublic | BindingFlags.Static;
+
+    static void VerifyRepairDefaults()
+    {
+        foreach (string settings in new string[] { null, "", "fps=120\nautozoom=1", "; autorepair=0\n# autorepair=0", "autorepair=1", " AUTOREPAIR = 1 ; enabled\r\n", "autorepair=1 # enabled" })
+            if (!AutoRepair.EnabledInConfig(settings)) throw new InvalidDataException("Repair must default on without an opt-out");
+        foreach (string settings in new string[] { "autorepair=0", "autorepair = 0 ; disabled", "autorepair=10", "autorepair=", "autorepair=invalid" })
+            if (AutoRepair.EnabledInConfig(settings)) throw new InvalidDataException("Repair opt-out or invalid value was ignored");
+        Console.WriteLine("PASS: repair defaults on for existing/missing settings; explicit opt-out and invalid values disable it");
+    }
 
     static void VerifyParticleShader(Assembly core)
     {

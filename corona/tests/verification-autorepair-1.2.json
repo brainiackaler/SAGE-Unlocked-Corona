@@ -1,41 +1,23 @@
 {
-  "date": "2026-12-08",
   "extensionVersion": "1.2.0.0",
   "staticGameSignatures": ["RA3 1.12", "RA3 1.13"],
   "live": {
-    "game": "RA3 1.12 / Corona 3.259",
-    "map": "Snow Town / 冰雪小镇",
-    "renderLimit": 120,
-    "zoom": 1.5,
-    "battleNetClientRunning": true,
-    "gameNetworkObjectWasNull": true,
-    "hotkeyAndChineseStatus": "passed",
-    "switchOff": "injured building remained at 3980 HP; zero commands",
-    "paidNativeRepair": "normal repair icon, resource deduction and health recovery observed",
-    "majorDamage": "2000 to 4000 HP; one command for this injury; native repair state cleared on completion",
-    "subsequentInjuryOffCamera": "3872 to 4000 HP; exactly one additional command; native repair state cleared",
-    "totalRepairCommands": 3,
-    "performance": {
-      "batches": 794,
-      "objectsVisited": 442219,
-      "counterFrequency": 10000000,
-      "meanBatchMicroseconds": 11.547355163727959,
-      "maxBatchMicroseconds": 74.9,
-      "scope": "Native scan and command slow path on this map, including QPC calls; excludes the frame fast path and controller thread. Not a general FPS guarantee."
-    },
-    "fixture": "Independent game and muted profiles. Damage was injected into the test building's health field; all subsequent healing and resource changes were performed by the normal game repair command.",
-    "networkMultiplayerLiveTest": "not completed: test executable's firewall prompt was cancelled without granting access. Windows created inbound-block rules for the independent test copy; the production game path was not involved."
+    "compatibility": "RA3 1.12 / Corona 3.259",
+    "hotkeyAndStatus": "passed",
+    "singlePlayerWithBattleNetInBackground": "passed",
+    "normalPaidRepair": "passed",
+    "commandDeduplication": "passed",
+    "subsequentInjuryOffCamera": "passed",
+    "multiplayer": "not live-tested"
   },
   "automated": {
-    "emulatedMachineCode": "passed",
-    "nativeX86Execution": "passed",
-    "networkAndReplayCommandGuards": "passed; includes transition immediately before message creation",
-    "normalRepairAndDeduplication": "passed",
-    "ownerAndStructureFilters": "passed",
-    "registerFlagsStackX87AndSimd": "passed",
-    "largeWorlds": "8200 objects, 50000 buckets and a 9001-node collision chain; all final targets reached",
-    "cursorRemovalAndCommandFairness": "passed",
-    "cameraParticleAndBridgeRegression": "passed",
-    "nativeSyntheticPerformance": "2000 structures, 200 passes, mean 0.028 to 0.034 ms per pass on this PC; not in-game FPS"
+    "defaultOnAndExplicitOptOut": "passed",
+    "machineCodeSimulationAndNativeExecution": "passed",
+    "networkAndReplayGuards": "passed",
+    "ownershipStructureAndHealthFilters": "passed",
+    "repairDeduplicationAndReinjury": "passed",
+    "registerAndFloatingPointPreservation": "passed",
+    "largeWorldBatchesAndCursorRecovery": "passed",
+    "cameraParticleAndBridgeRegression": "passed"
   }
 }

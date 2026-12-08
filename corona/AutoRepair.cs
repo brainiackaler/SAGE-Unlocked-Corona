@@ -180,10 +180,17 @@ public static class AutoRepair
     static string directory;
     static Sites installed;
 
+    public static bool EnabledInConfig(string settings)
+    {
+        var value = System.Text.RegularExpressions.Regex.Match(settings ?? "",
+            @"(?im)^[\t ]*autorepair[\t ]*=[\t ]*([^;#\r\n]*)");
+        return !value.Success || value.Groups[1].Value.Trim() == "1";
+    }
+
     public static void Install(string dir)
     {
         string ini = Path.Combine(dir, "SAGEUnlocked.ini");
-        if (!File.Exists(ini) || !System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(ini), @"(?im)^\s*autorepair\s*=\s*1\s*(?:;[^\r\n]*)?$")) return;
+        if (!EnabledInConfig(File.Exists(ini) ? File.ReadAllText(ini) : "")) return;
         ProcessModule module = Process.GetCurrentProcess().MainModule;
         string name = Path.GetFileName(module.FileName);
         if (IntPtr.Size != 4 || (!name.Equals("ra3_1.12.game", StringComparison.OrdinalIgnoreCase) && !name.Equals("ra3_1.13.game", StringComparison.OrdinalIgnoreCase)))

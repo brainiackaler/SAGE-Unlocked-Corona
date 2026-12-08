@@ -45,7 +45,7 @@ $plugin = Join-Path $scratch 'CnCFpsUnlocker.dll'
 Build-Assembly $plugin 'library' (Join-Path $tests 'MockCore.cs')
 Copy-Item -LiteralPath $plugin -Destination (Join-Path $scratch 'CnCFpsUnlocker.original.dll') -Force
 Copy-Item -LiteralPath $bridge -Destination $plugin -Force
-[IO.File]::WriteAllText((Join-Path $scratch 'SAGEUnlocked.ini'), "autozoom=0")
+[IO.File]::WriteAllText((Join-Path $scratch 'SAGEUnlocked.ini'), "autozoom=0`nautorepair=0")
 foreach ($marker in 'delegated.txt', 'SAGEAutoZoom.log') {
     [IO.File]::WriteAllText((Join-Path $scratch $marker), '')
 }

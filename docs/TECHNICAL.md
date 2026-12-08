@@ -2,6 +2,10 @@
 
 ## Single-player auto repair (custom extension 1.2)
 
+Repair is enabled when the INI or its `autorepair` key is absent; an explicit
+`autorepair=0` disables the module and its hotkey. Invalid explicit values also
+disable it. Configuration is read once at startup.
+
 `corona/AutoRepair.cs` chains the camera update trampoline after the existing
 startup zoom hook, or preserves the original prologue when autozoom is disabled.
 Only our own recorded trampoline can be chained; unexpected live patches disable
