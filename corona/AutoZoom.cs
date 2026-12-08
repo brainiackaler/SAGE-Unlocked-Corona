@@ -10,8 +10,8 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
-[assembly: AssemblyTitle("RA3 default camera distance extension")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyTitle("RA3 single-player camera and auto-repair extensions")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 namespace SAGEUnlocked
 {
@@ -37,6 +37,8 @@ namespace SAGEUnlocked
             {
                 try { AutoZoom.Install(dir); }
                 catch (Exception error) { AutoZoom.Log(dir, "AutoZoom disabled: " + error.Message); }
+                try { AutoRepair.Install(dir); }
+                catch (Exception error) { AutoZoom.Log(dir, "AutoRepair disabled: " + error.Message); }
             }
             return result;
         }

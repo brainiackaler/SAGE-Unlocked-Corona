@@ -23,6 +23,14 @@ public static class InspectExtension
                 TraceHooks.FrameStub(0x100000, 0x100800, 0xA00000));
             File.WriteAllBytes(Path.Combine(output, "setter-stub.bin"),
                 TraceHooks.SetterStub(0x100000, 0x100800, 0xA00000, new byte[] { 0xA1, 0, 0, 0x90, 0 }));
+            var repairSites = new AutoRepair.Sites {
+                Game=0x900000, Network=0x900004, Players=0x900008, Queue=0x90000C,
+                CreateMessage=0x200000, AddObjectId=0x200100, IsRepairing=0x200400
+            };
+            File.WriteAllBytes(Path.Combine(output, "repair-stub.bin"),
+                AutoRepair.MakeStub(0x100000, 0x100800, 0xA00000, repairSites, 0x200300, false));
+            File.WriteAllBytes(Path.Combine(output, "repair-pristine-stub.bin"),
+                AutoRepair.MakeStub(0x100000, 0x100800, 0xA00000, repairSites, 0x200300, true));
 
             Assembly core = Assembly.LoadFile(Path.GetFullPath(args[1]));
             var entry = core.GetType("SAGEUnlocked.DllEntry", true).GetMethod("Run", new Type[] { typeof(string) });
@@ -46,6 +54,9 @@ public static class InspectExtension
                     reset, network, frame, setter);
                 Console.WriteLine("Game-system global: 0x{0:X}", BitConverter.ToUInt32(image, clock + 2));
                 VerifyParticleSites(core, image);
+                var repair = AutoRepair.Inspect(image, 0x400000);
+                Console.WriteLine("Repair sites: queue=0x{0:X}, player global=0x{1:X}, append ID=0x{2:X}, replay guard verified",
+                    repair.CreateMessage, repair.Players, repair.AddObjectId);
             }
             return 0;
         }

@@ -4,6 +4,8 @@ using System.Runtime.InteropServices;
 
 public static class StartupZoom
 {
+    public static uint HookSite { get; private set; }
+    public static uint HookTarget { get; private set; }
     // The engine itself checks the same per-match logic-frame field before using live world objects.
     public const string ClockPattern="8B 0D ?? ?? ?? ?? 85 C9 74 ?? 83 79 50 03 76 ?? 85 FF 75 ??";
     sealed class Code
@@ -77,6 +79,7 @@ public static class StartupZoom
         uint old,ignored;
         if(!VirtualProtect((IntPtr)frame,(UIntPtr)5,0x40,out old))throw new Exception("Startup hook protection failed");
         Marshal.Copy(patch,0,(IntPtr)frame,5);VirtualProtect((IntPtr)frame,(UIntPtr)5,old,out ignored);
+        HookSite=frame;HookTarget=stub;
         AutoZoom.Log(dir,"Startup hook installed, frame=0x"+frame.ToString("X")+", gameSystem=0x"+clock.ToString("X")+", setter=0x"+setter.ToString("X"));
     }
     [DllImport("kernel32.dll")]static extern bool VirtualProtect(IntPtr a,UIntPtr n,uint p,out uint old);

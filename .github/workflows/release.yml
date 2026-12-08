@@ -27,7 +27,7 @@ jobs:
         shell: pwsh
         run: |
           $files = @(
-            'corona/build/SAGEAutoZoom.1.1.dll', 'corona/build/CnCFpsUnlocker.dll',
+            'corona/build/SAGECorona.1.2.dll', 'corona/build/CnCFpsUnlocker.dll',
             'corona/SAGEUnlocked.ini', 'README.md', 'README.upstream.md', 'LICENSE'
           )
           Compress-Archive -LiteralPath $files -DestinationPath SAGE-Unlocked-Corona.zip

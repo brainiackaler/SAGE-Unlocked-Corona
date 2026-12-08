@@ -1,5 +1,36 @@
 # How it works
 
+## Single-player auto repair (custom extension 1.2)
+
+`corona/AutoRepair.cs` chains the camera update trampoline after the existing
+startup zoom hook, or preserves the original prologue when autozoom is disabled.
+Only our own recorded trampoline can be chained; unexpected live patches disable
+this extension. Game, network, player-list and message-stream globals, message
+constructors, repair-module getter and repair-state query are matched against the
+game image and cross-checked for RA3 1.12/1.13. No map data is changed.
+
+The native fast path rejects a real network object, replay playback and inactive
+worlds before traversing anything. A running external BattleNet client is never
+used as a mode signal. The world hash table is read on the game's own update
+thread, with ownership checked against the current local player. Selectable
+STRUCTURE objects with a live Body and a self-repair module are considered. The
+engine's self-repair query checks both the module state and composite structures;
+`UNDERGOING_REPAIR` alone is insufficient for paid building self-repair.
+
+Damage starts a normal `MSG_START_SELF_REPAIR` message (`0x228`) and appends its
+object ID through the engine's normal message API. The engine decides eligibility,
+cost and healing. The extension never writes health or money. Per-batch limits
+cover 2048 objects, 2048 buckets and 32 commands. Large worlds continue next logic
+tick using a bucket index and object ID, resolving the ID again instead of retaining
+world pointers. Completing a sweep starts an eight-logic-tick rest. Native QPC
+counters measure the slow path; there is no managed callback or file I/O per frame.
+Registers, EFLAGS, x87 and SIMD state are preserved around native calls.
+
+`RepairControl.cs` uses a blocking Windows message loop and a 200 ms focus timer.
+Ctrl+Alt+R is registered with MOD_NOREPEAT only while the game is foreground. A
+temporary nonactivating, mouse-transparent window shows state changes. Toggling
+off prevents new commands; existing repairs remain under game control.
+
 Notes for anyone who wants to build on this. Addresses are for the current Steam `RA3_1.13.game` (EA's 2025 rebuild, PE timestamp `0x67B7A95B`). Everything gets found by byte pattern so small updates might still work, run it with `--check` to see.
 
 ## Basics

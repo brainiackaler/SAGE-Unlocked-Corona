@@ -15,8 +15,8 @@ function Build-Assembly([string]$Output, [string]$Target, [string[]]$Sources, [s
 }
 
 $core = Join-Path $build 'CnCFpsUnlocker.dll'
-$bridge = Join-Path $build 'SAGEAutoZoom.1.1.dll'
-$sources = 'AutoZoom.cs', 'TraceHooks.cs', 'StartupZoom.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$bridge = Join-Path $build 'SAGECorona.1.2.dll'
+$sources = 'AutoZoom.cs', 'TraceHooks.cs', 'StartupZoom.cs', 'AutoRepair.cs', 'RepairControl.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 Build-Assembly $core 'library' (Join-Path $PSScriptRoot '..\src\Unlocker.cs') '/r:System.Core.dll'
 Build-Assembly $bridge 'library' $sources
 Write-Output "Built $core and $bridge"
@@ -33,6 +33,12 @@ if ($GameFile) { $inspectArgs += (Resolve-Path -LiteralPath $GameFile).Path }
 if ($LASTEXITCODE -ne 0) { throw 'Inspection failed' }
 & $Python -I (Join-Path $tests 'verify_startup.py') $scratch
 if ($LASTEXITCODE -ne 0) { throw 'Camera simulation failed' }
+& $Python -I (Join-Path $tests 'verify_repair.py') $scratch
+if ($LASTEXITCODE -ne 0) { throw 'Auto-repair simulation failed' }
+$nativeSmoke = Join-Path $build 'NativeRepairSmoke.exe'
+Build-Assembly $nativeSmoke 'exe' (Join-Path $tests 'NativeRepairSmoke.cs') "/r:$bridge"
+& $nativeSmoke
+if ($LASTEXITCODE -ne 0) { throw 'Auto-repair native execution failed' }
 
 # Reproduce the two installed filenames with a recording stand-in for the original plugin.
 $plugin = Join-Path $scratch 'CnCFpsUnlocker.dll'
