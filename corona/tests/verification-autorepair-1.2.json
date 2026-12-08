@@ -24,7 +24,7 @@
       "scope": "Native scan and command slow path on this map, including QPC calls; excludes the frame fast path and controller thread. Not a general FPS guarantee."
     },
     "fixture": "Independent game and muted profiles. Damage was injected into the test building's health field; all subsequent healing and resource changes were performed by the normal game repair command.",
-    "networkMultiplayerLiveTest": "not completed: independent executable requested Windows firewall access; request cancelled; no firewall rules changed"
+    "networkMultiplayerLiveTest": "not completed: test executable's firewall prompt was cancelled without granting access. Windows created inbound-block rules for the independent test copy; the production game path was not involved."
   },
   "automated": {
     "emulatedMachineCode": "passed",
