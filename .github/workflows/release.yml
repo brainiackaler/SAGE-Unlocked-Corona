@@ -1,6 +1,8 @@
 name: Publish GitHub Release
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
 
@@ -10,6 +12,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 20
+    outputs:
+      digest: ${{ steps.package.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -23,18 +28,38 @@ jobs:
           python -m pip install unicorn==2.1.4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./corona/Build.ps1 -Verify
-      - name: Package the verified build and installation instructions
-        shell: pwsh
+      - name: Package and verify the six installation files
+        id: package
+        shell: python
         run: |
-          $files = @(
+          import hashlib
+          import os
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile
+
+          files = [
             'corona/build/SAGECorona.1.2.dll', 'corona/build/CnCFpsUnlocker.dll',
             'corona/SAGEUnlocked.ini', 'README.md', 'README.upstream.md', 'LICENSE'
-          )
-          Compress-Archive -LiteralPath $files -DestinationPath SAGE-Unlocked-Corona.zip
+          ]
+          package = Path('SAGE-Unlocked-Corona.zip')
+          with ZipFile(package, 'w', ZIP_DEFLATED) as archive:
+              for path in map(Path, files):
+                  archive.write(path, path.name)
+          with ZipFile(package) as archive:
+              if archive.namelist() != [Path(file).name for file in files]:
+                  raise SystemExit('Unexpected archive contents')
+              for path in map(Path, files):
+                  if not path.stat().st_size or archive.read(path.name) != path.read_bytes():
+                      raise SystemExit(f'Empty or mismatched file: {path.name}')
+          digest = hashlib.sha256(package.read_bytes()).hexdigest()
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              print(f'digest=sha256:{digest}', file=output)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.event_name == 'push'
         with:
           name: verified-mod
           path: SAGE-Unlocked-Corona.zip
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
 
@@ -43,6 +68,7 @@ jobs:
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     concurrency:
@@ -51,6 +77,7 @@ jobs:
     env:
       GH_REPO: ${{ github.repository }}
       GH_TOKEN: ${{ github.token }}
+      EXPECTED_DIGEST: ${{ needs.build.outputs.digest }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -59,6 +86,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          package=SAGE-Unlocked-Corona.zip
+          checksum=$(sha256sum "$package")
+          if [[ "sha256:${checksum%% *}" != "$EXPECTED_DIGEST" ]]; then
+            echo "::error::Downloaded ZIP differs from the Windows build"
+            exit 1
+          fi
           head=$(gh api "repos/$GH_REPO/git/ref/heads/$GITHUB_REF_NAME" --jq '.object.sha')
           if [[ "$head" != "$GITHUB_SHA" ]]; then
             echo "Skipping superseded commit $GITHUB_SHA (branch is at $head)"
@@ -74,5 +107,10 @@ jobs:
           if [[ "$draft" != true ]]; then
             gh release create "$tag" --target "$GITHUB_SHA" --generate-notes --draft
           fi
-          gh release upload "$tag" SAGE-Unlocked-Corona.zip --clobber
+          gh release upload "$tag" "$package" --clobber
+          gh release view "$tag" --json assets |
+            jq -e --arg name "$package" --arg digest "$EXPECTED_DIGEST" '
+              (.assets | length == 1) and
+              (.assets[0] | .name == $name and .state == "uploaded" and .digest == $digest)
+            ' >/dev/null || { echo "::error::Unexpected draft release contents"; exit 1; }
           gh release edit "$tag" --draft=false --latest
