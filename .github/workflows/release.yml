@@ -2,15 +2,70 @@ name: Publish GitHub Release
 
 on:
   pull_request:
-    branches: [main]
-  push:
-    branches: [main]
+    branches: [main, release]
+    types: [opened, reopened, synchronize, edited, ready_for_review, closed]
 
 permissions:
   contents: read
 
+concurrency:
+  group: corona-${{ github.event.action == 'closed' && github.ref == 'refs/heads/release' && 'production' || github.run_id }}
+  cancel-in-progress: false
+  queue: max
+
 jobs:
+  source:
+    if: >-
+      github.event.action != 'closed' ||
+      (github.repository == 'brainiackaler/SAGE-Unlocked-Corona' && github.event.pull_request.merged == true &&
+       github.ref == 'refs/heads/release' && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+      statuses: read
+    outputs:
+      approved: ${{ steps.verify.outputs.approved }}
+    steps:
+      - name: Verify candidate parents or the merged PR's successful run
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MERGED_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          ACTION: ${{ github.event.action }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          parents=$(gh api "$repo/git/commits/$GITHUB_SHA" --jq '[.parents[].sha]')
+          if [[ "$ACTION" != closed ]]; then
+            jq -e --arg b "$BASE_SHA" --arg h "$HEAD_SHA" '. == [$b,$h]' <<< "$parents"
+            exit 0
+          fi
+          [[ "$MERGED_SHA" == "$GITHUB_SHA" && "$GITHUB_BASE_REF" == release ]]
+          [[ $(gh api "$repo/git/ref/heads/release" --jq .object.sha) == "$GITHUB_SHA" ]]
+          base=$(jq -er '.[0]' <<< "$parents")
+          url=$(gh api "$repo/commits/$HEAD_SHA/statuses?per_page=100" | jq -er --arg desc "PR #$PR -> release; base=$base" '
+            map(select(.context == "Release / PR verification"))[0] |
+            select(.creator.login == "github-actions[bot]" and .state == "success" and .description == $desc) | .target_url')
+          run=${url##*/}
+          [[ "$run" =~ ^[0-9]+$ && "$url" == "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" ]]
+          for attempt in {1..8}; do
+            if gh api "$repo/actions/runs/$run" | jq -e --arg head "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .event == "pull_request" and .path == ".github/workflows/release.yml" and
+              .head_repository.full_name == $repo and .head_sha == $head and .conclusion == "success"' >/dev/null; then
+              echo "approved=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 5
+          done
+          exit 1
+
   build:
+    needs: source
     runs-on: windows-latest
     timeout-minutes: 20
     outputs:
@@ -18,6 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
@@ -35,7 +91,7 @@ jobs:
           import hashlib
           import os
           from pathlib import Path
-          from zipfile import ZIP_DEFLATED, ZipFile
+          from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
           files = [
             'corona/build/SAGECorona.1.2.dll', 'corona/build/CnCFpsUnlocker.dll',
@@ -44,7 +100,7 @@ jobs:
           package = Path('SAGE-Unlocked-Corona.zip')
           with ZipFile(package, 'w', ZIP_DEFLATED) as archive:
               for path in map(Path, files):
-                  archive.write(path, path.name)
+                  archive.writestr(ZipInfo(path.name), path.read_bytes(), compress_type=ZIP_DEFLATED)
           with ZipFile(package) as archive:
               if archive.namelist() != [Path(file).name for file in files]:
                   raise SystemExit('Unexpected archive contents')
@@ -55,7 +111,7 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               print(f'digest=sha256:{digest}', file=output)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: github.event_name == 'push'
+        if: needs.source.outputs.approved == github.sha && github.ref == 'refs/heads/release'
         with:
           name: verified-mod
           path: SAGE-Unlocked-Corona.zip
@@ -65,25 +121,22 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [source, build]
+    if: needs.source.outputs.approved == github.sha && needs.build.result == 'success' && github.ref == 'refs/heads/release'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
-    concurrency:
-      group: github-release-${{ github.ref }}
-      cancel-in-progress: false
-    env:
-      GH_REPO: ${{ github.repository }}
-      GH_TOKEN: ${{ github.token }}
-      EXPECTED_DIGEST: ${{ needs.build.outputs.digest }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: verified-mod
       - name: Publish the verified revision
         shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_DIGEST: ${{ needs.build.outputs.digest }}
         run: |
           set -euo pipefail
           package=SAGE-Unlocked-Corona.zip
@@ -92,25 +145,72 @@ jobs:
             echo "::error::Downloaded ZIP differs from the Windows build"
             exit 1
           fi
-          head=$(gh api "repos/$GH_REPO/git/ref/heads/$GITHUB_REF_NAME" --jq '.object.sha')
-          if [[ "$head" != "$GITHUB_SHA" ]]; then
-            echo "Skipping superseded commit $GITHUB_SHA (branch is at $head)"
-            exit 0
-          fi
-
+          repo="repos/$GH_REPO"
           tag="build-${GITHUB_SHA:0:12}"
-          draft=$(gh release view "$tag" --json isDraft --jq '.isDraft' 2>/dev/null || true)
-          if [[ "$draft" == false ]]; then
-            echo "$tag has already been published"
-            exit 0
-          fi
-          if [[ "$draft" != true ]]; then
+          guard() {
+            local ref
+            ref=$(gh api "$repo/git/matching-refs/tags/$tag" | jq -r --arg ref "refs/tags/$tag" '.[] | select(.ref == $ref) | .object.sha')
+            [[ -z "$ref" || "$ref" == "$GITHUB_SHA" ]]
+            [[ $(gh api "$repo/git/ref/heads/release" --jq .object.sha) == "$GITHUB_SHA" ]]
+          }
+          guard
+          existing=$(gh release view "$tag" --json isDraft,targetCommitish 2>/dev/null || true)
+          if [[ -z "$existing" ]]; then
             gh release create "$tag" --target "$GITHUB_SHA" --generate-notes --draft
+          else
+            jq -e --arg sha "$GITHUB_SHA" '.targetCommitish == $sha' <<< "$existing"
           fi
-          gh release upload "$tag" "$package" --clobber
-          gh release view "$tag" --json assets |
-            jq -e --arg name "$package" --arg digest "$EXPECTED_DIGEST" '
-              (.assets | length == 1) and
-              (.assets[0] | .name == $name and .state == "uploaded" and .digest == $digest)
-            ' >/dev/null || { echo "::error::Unexpected draft release contents"; exit 1; }
-          gh release edit "$tag" --draft=false --latest
+          if [[ -z "$existing" ]] || jq -e .isDraft <<< "$existing"; then
+            gh release upload "$tag" "$package" --clobber
+          fi
+          release=$(gh release view "$tag" --json isDraft,targetCommitish,assets)
+          jq -e --arg name "$package" --arg sha "$GITHUB_SHA" --arg digest "$EXPECTED_DIGEST" '
+            .targetCommitish == $sha and (.assets | length == 1) and
+            (.assets[0] | .name == $name and .state == "uploaded" and .digest == $digest)
+          ' <<< "$release" >/dev/null || { echo "::error::Unexpected release target or contents"; exit 1; }
+          guard
+          if jq -e .isDraft <<< "$release"; then gh release edit "$tag" --draft=false --latest; fi
+          [[ $(gh api "$repo/git/ref/tags/$tag" --jq .object.sha) == "$GITHUB_SHA" ]]
+
+  result:
+    name: ${{ github.event.action == 'closed' && 'Release report' || 'Release PR gate' }}
+    needs: [source, build, release]
+    if: >-
+      always() && (github.event.action != 'closed' ||
+      (github.repository == 'brainiackaler/SAGE-Unlocked-Corona' && github.event.pull_request.merged == true &&
+       github.ref == 'refs/heads/release' && github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      statuses: write
+    steps:
+      - name: Record the exact result without running contributor code
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS: ${{ needs.source.result }}/${{ needs.build.result }}/${{ needs.release.result }}
+          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+          PR: ${{ github.event.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          ACTION: ${{ github.event.action }}
+        run: |
+          set -euo pipefail
+          state=failure
+          if [[ "$ACTION" == closed ]]; then
+            context='Release / production'
+            desc="${GITHUB_SHA:0:12} source/build/release: $RESULTS"
+            if [[ "$RESULTS" == success/success/success ]]; then state=success; fi
+          else
+            context='Release / PR verification'
+            desc="PR #$PR -> $GITHUB_BASE_REF; base=$BASE_SHA"
+            if [[ "$RESULTS" == success/success/skipped ]]; then state=success; fi
+          fi
+          if [[ "$SAME_REPO" == true ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" --silent \
+              -f context="$context" -f state="$state" -f description="$desc" \
+              -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          elif [[ "$GITHUB_BASE_REF" == release ]]; then
+            echo '::error::Publish via a reviewed same-repository PR.'
+            exit 1
+          fi
+          [[ "$state" == success ]]
