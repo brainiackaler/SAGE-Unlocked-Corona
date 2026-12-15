@@ -206,9 +206,13 @@ jobs:
             if [[ "$RESULTS" == success/success/skipped ]]; then state=success; fi
           fi
           if [[ "$SAME_REPO" == true ]]; then
-            gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" --silent \
-              -f context="$context" -f state="$state" -f description="$desc" \
-              -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            targets=("$HEAD_SHA")
+            if [[ "$ACTION" == closed ]]; then targets=("$GITHUB_SHA" "$HEAD_SHA"); fi
+            for target in "${targets[@]}"; do
+              gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$target" --silent \
+                -f context="$context" -f state="$state" -f description="$desc" \
+                -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            done
           elif [[ "$GITHUB_BASE_REF" == release ]]; then
             echo '::error::Publish via a reviewed same-repository PR.'
             exit 1
