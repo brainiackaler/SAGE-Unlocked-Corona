@@ -75,12 +75,12 @@ public static class AutoRepair
     {
         var c = new Code();
         c.E(0x9C, 0x60); // Preserve every register/flag on both the fast and slow paths.
-        c.E(0x83, 0x3D); c.U(data + Enabled); c.E(1); c.J(0x85, "off");
         c.E(0x83, 0x3D); c.U(s.Network); c.E(0); c.J(0x85, "network");
         c.E(0xA1); c.U(s.Game); c.E(0x85, 0xC0); c.J(0x84, "waiting");
         c.E(0x80, 0x78, 0x44, 0); c.J(0x85, "replay");
+        c.E(0x83, 0x3D); c.U(data + Enabled); c.E(1); c.J(0x85, "off");
         c.E(0x3B, 0x05); c.U(data + WorldId); c.J(0x84, "sameWorld");
-        c.E(0xA3); c.U(data + WorldId); c.Set(data + Remaining, 0); c.Set(data + LastScan, 0);
+        c.E(0xA3); c.U(data + WorldId); c.Set(data + Remaining, 0); c.Set(data + LastScan, 0); c.Set(data + LastFrame, 0);
         c.Mark("sameWorld");
         c.E(0x8B, 0x50, 0x50, 0x83, 0xFA, 3); c.J(0x82, "waiting");
         c.Set(data + Status, 1);
@@ -139,8 +139,16 @@ public static class AutoRepair
         c.E(0x8B, 0x01, 0xFF, 0x50, 0x40); // Native Body::getHealthPercent.
         c.E(0xD9, 0x9C, 0x24, 16, 2, 0, 0, 0x8B, 0x84, 0x24, 16, 2, 0, 0, 0x85, 0xC0); c.J(0x8E, "nextNode");
         c.E(0x3D); c.U(0x3F800000); c.J(0x83, "nextNode"); // Also rejects NaN/infinity.
-        c.E(0x83, 0x3D); c.U(s.Network); c.E(0); c.J(0x85, "finish"); // Recheck at the command boundary.
+        // A hotkey or a mode change can invalidate a batch after the health query.
+        // Bail out through FXRSTOR before using the previous world or owner again.
+        c.E(0x83, 0x3D); c.U(s.Network); c.E(0); c.J(0x85, "abort");
+        c.E(0xA1); c.U(s.Game); c.E(0x3B, 0x05); c.U(data + WorldId); c.J(0x85, "abort");
+        c.E(0x80, 0x78, 0x44, 0); c.J(0x85, "abort");
+        c.E(0xA1); c.U(s.Players); c.E(0x85, 0xC0); c.J(0x84, "abort");
+        c.E(0x8B, 0x40, 0x28, 0x3B, 0x84, 0x24, 4, 2, 0, 0); c.J(0x85, "abort");
+        c.E(0x8B, 0x57, 4, 0x3B, 0x82, 0x18, 4, 0, 0); c.J(0x85, "nextNode");
         c.E(0x8B, 0x0D); c.U(s.Queue); c.E(0x85, 0xC9); c.J(0x84, "finish");
+        c.E(0x83, 0x3D); c.U(data + Enabled); c.E(1); c.J(0x85, "abort");
         c.E(0x68); c.U(0x228); c.Call(s.CreateMessage); // MSG_START_SELF_REPAIR, never the UI toggle.
         c.E(0x85, 0xC0); c.J(0x84, "nextNode");
         c.E(0x8B, 0x57, 4, 0xFF, 0xB2, 0xDC, 0, 0, 0, 0x8B, 0xC8); c.Call(s.AddObjectId);
@@ -154,6 +162,7 @@ public static class AutoRepair
         c.E(0xFF, 0x84, 0x24, 20, 2, 0, 0, 0x81, 0xBC, 0x24, 20, 2, 0, 0); c.U(2048); c.J(0x83, "limit");
         c.Jump("bucket");
         c.Mark("complete"); c.E(0xA1); c.U(data + LastFrame); c.E(0xA3); c.U(data + LastScan); c.Jump("finish");
+        c.Mark("abort"); c.Set(data + Remaining, 0); c.Set(data + LastScan, 0); c.Jump("finish");
         c.Mark("limit"); c.Inc(data + Limited);
         c.Mark("finish");
         c.E(0x68); c.U(data + LastTicks); c.Call(counter);
@@ -165,10 +174,11 @@ public static class AutoRepair
         c.E(0x3B, 0x05); c.U(data + MaximumTicks); c.J(0x86, "restored");
         c.Mark("max"); c.E(0xA3); c.U(data + MaximumTicks); c.E(0x89, 0x15); c.U(data + MaximumTicks + 4);
         c.Mark("restored"); c.E(0x0F, 0xAE, 0x0C, 0x24, 0x8B, 0xE5); c.Jump("done");
-        c.Mark("off"); c.Set(data + Status, 2); c.Set(data + Remaining, 0); c.Jump("done");
-        c.Mark("network"); c.Set(data + Status, 3); c.Set(data + Remaining, 0); c.Set(data + LastScan, 0); c.Jump("done");
-        c.Mark("replay"); c.Set(data + Status, 4); c.Set(data + Remaining, 0); c.Jump("done");
-        c.Mark("waiting"); c.Set(data + Status, 0); c.Set(data + Remaining, 0);
+        c.Mark("off"); c.Set(data + Status, 2); c.Jump("reset");
+        c.Mark("network"); c.Set(data + Status, 3); c.Jump("reset");
+        c.Mark("replay"); c.Set(data + Status, 4); c.Jump("reset");
+        c.Mark("waiting"); c.Set(data + Status, 0);
+        c.Mark("reset"); c.Set(data + Remaining, 0); c.Set(data + WorldId, 0);
         c.Mark("done"); c.E(0x61, 0x9D);
         if (originalPrologue) c.E(0x51, 0x53, 0x56, 0x8B, 0xF1);
         return c.Finish(at, resume);

@@ -125,6 +125,27 @@ def main():
     w=World(code); w.put(GLOBAL+4,0xDEADBEEF); w.put(GLOBAL,0); w.run(); assert not w.ids
     w=World(code); w.before_command=lambda w:w.put(GLOBAL+4,1); w.run(); assert not w.ids
     print('PASS: actual network object, replay, loading, null world and network change block commands')
+    for field,value in ((DATA,0), (WORLD+0x44,1), (GLOBAL,0), (GLOBAL+8,0),
+                        (WORLD+0x1028,OTHER), (GLOBAL+12,0)):
+        w=World(code)
+        w.before_command=lambda s:s.put(field,value)
+        w.run()
+        assert not w.messages and not w.ids, hex(field)
+    w=World(code)
+    w.before_command=lambda s:s.put(s.objects[0]+0x418,OTHER)
+    w.run()
+    assert not w.messages
+    w=World(code,enabled=False,replay=True).run()
+    assert w.get(DATA+4)==4 and not w.ids
+    w=World(code,[dict(id=i+1) for i in range(64)],buckets=1).run()
+    assert len(w.ids)==32
+    for flag,status in ((GLOBAL+4,3),(WORLD+0x44,4)):
+        w.put(flag,1); w.run()
+        assert w.get(DATA+4)==status and not w.get(DATA+72) and len(w.ids)==32
+        w.put(flag,0)
+    w.run()
+    assert len(w.ids)==64 and len(set(w.ids))==64
+    print('PASS: mid-scan mode, hotkey, queue and ownership transitions; resume after a same-frame rematch')
     specs=[dict(id=1,enemy=True),dict(id=2,unit=True),dict(id=3,health=1),dict(id=4,health=0),
            dict(id=5,health=-.5),dict(id=6,health=math.nan),dict(id=7,health=math.inf),dict(id=8,no_body=True),
            dict(id=9,deleted=True),dict(id=30,no_repair=True),dict(id=31,repairing=True)]+[dict(id=10+i,status=flag) for i,flag in enumerate((1,4,8,0x40000,0x200000,0x400000,0x800000))]

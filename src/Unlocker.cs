@@ -103,7 +103,7 @@ static class Program
         {
             int fps = ReadIniFps(ini, 120);
             if (fps < 30 || fps > 240 || fps % 15 != 0) fps = 120;
-            float zoom; if (!float.TryParse(ReadIni(ini, "zoom"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out zoom) || zoom < 1f || zoom > 3f) zoom = 1f;
+            float zoom; if (!float.TryParse(ReadIni(ini, "zoom"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out zoom) || !(zoom >= 1f && zoom <= 3f)) zoom = 1f;
             zoom = Math.Min(zoom, 1.5f);   // further out the ground/water stops drawing at the top on hilly maps (#10)
             int hz = MonitorHz();
             if (hz >= 30 && fps > hz / 15 * 15) fps = Math.Max(30, hz / 15 * 15);
@@ -408,7 +408,7 @@ static class Program
         if (!File.Exists(ini)) return null;
         foreach (string line in File.ReadAllLines(ini))
         {
-            var m = Regex.Match(line, @"^\s*" + key + @"\s*=\s*(.*?)\s*$", RegexOptions.IgnoreCase);
+            var m = Regex.Match(line, @"^\s*" + key + @"\s*=\s*([^;#]*?)\s*(?:[;#].*)?$", RegexOptions.IgnoreCase);
             if (m.Success && m.Groups[1].Value.Length > 0) return m.Groups[1].Value;
         }
         return null;
@@ -1184,6 +1184,12 @@ static class Program
 
     static void PatchScheduler(IntPtr proc, byte[] img, SchedSite site, uint fpsVa, uint mem, bool batches = false)
     {
+        uint exitGlobal = BitConverter.ToUInt32(img, (int)(site.Exit + 2 - ImageBase));
+        EmitScheduler(proc, site, fpsVa, mem, batches, exitGlobal);
+    }
+
+    static void EmitScheduler(IntPtr proc, SchedSite site, uint fpsVa, uint mem, bool batches, uint exitGlobal)
+    {
         Func<uint, byte[]> u = BitConverter.GetBytes;
         uint eng = mem + 0x3C, r = mem + 0x38, now3 = mem + 0x80, t0 = mem + 0x84, pend = mem + 0x88, k200 = mem + 0x8C;
         uint stubA = mem + 0x800, stubB = mem + 0xA00, table = mem + 0xB0, tickFrame = mem + 0xC8, prevNow = mem + 0xCC, prevA = mem + 0xD0;
@@ -1204,7 +1210,6 @@ static class Program
             int[] due = { 0, 0, 0, T / 2 - 3, int.MaxValue, int.MaxValue }, band = { 0, 0, 0, T / 2, T / 2, T / 2 };
             for (int k = 0; k < 6; k++) { Write(proc, table + (uint)(k * 4), BitConverter.GetBytes(due[k])); Write(proc, itable + (uint)(k * 4), BitConverter.GetBytes(band[k])); }
         }
-        uint exitGlobal = BitConverter.ToUInt32(img, (int)(site.Exit + 2 - ImageBase));
         byte ph = site.Phase;
         Write(proc, k200, BitConverter.GetBytes((float)T));
         // stock sets interp to exactly phase/6 (float n * (1/6f), max 1) before every phase it runs. the phases stub A runs

@@ -34,9 +34,12 @@ public static class RepairControl
                     if (registered) UnregisterHotKey(IntPtr.Zero, KeyId);
                     registered = attempted = false;
                 }
+                int status = Marshal.ReadInt32((IntPtr)(data + AutoRepair.Status));
                 if (msg.Id == 0x0312 && msg.W.ToUInt32() == KeyId && focused) {
-                    if (Marshal.ReadInt32((IntPtr)network) != 0) {
+                    if (status == 3 || Marshal.ReadInt32((IntPtr)network) != 0) {
                         ShowToast(window, "联机对局：自动维修已停用");
+                    } else if (status == 4) {
+                        ShowToast(window, "录像播放：自动维修已停用");
                     } else {
                         int enabled = Marshal.ReadInt32((IntPtr)(data + AutoRepair.Enabled)) == 0 ? 1 : 0;
                         Marshal.WriteInt32((IntPtr)(data + AutoRepair.Enabled), enabled);
@@ -45,14 +48,16 @@ public static class RepairControl
                         log("hotkey: " + (enabled == 1 ? "on" : "off"));
                     }
                 }
-                int status = Marshal.ReadInt32((IntPtr)(data + AutoRepair.Status));
                 if (status != previous) {
                     log("state=" + status);
                     if (focused && (status == 1 || status == 3 || status == 4))
                         ShowToast(window, status == 1 ? "自动维修：已开启  Ctrl+Alt+R 开关" : status == 3 ? "联机对局：自动维修已停用" : "录像播放：自动维修已停用");
                     previous = status;
                 }
-                if (toast != IntPtr.Zero && Stopwatch.GetTimestamp() >= hideAt) ShowWindow(toast, 0);
+                if (hideAt != 0 && (!focused || Stopwatch.GetTimestamp() >= hideAt)) {
+                    ShowWindow(toast, 0);
+                    hideAt = 0;
+                }
                 TranslateMessage(ref msg); DispatchMessage(ref msg);
             }
         } catch (Exception error) { log("hotkey controller stopped: " + error.Message); }
