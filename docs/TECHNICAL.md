@@ -1,6 +1,6 @@
 # How it works
 
-## Single-player auto repair (custom extension 1.2)
+## Single-player auto repair (custom extension 1.3)
 
 Repair is enabled when the INI or its `autorepair` key is absent; an explicit
 `autorepair=0` disables the module and its hotkey. Invalid explicit values also
@@ -20,6 +20,13 @@ thread, with ownership checked against the current local player. Selectable
 STRUCTURE objects with a live Body and a self-repair module are considered. The
 engine's self-repair query checks both the module state and composite structures;
 `UNDERGOING_REPAIR` alone is insufficient for paid building self-repair.
+
+The last check before queuing a command verifies that the hotkey is still
+enabled, that the world and local player are unchanged, and that the game
+has neither entered a network match nor started replay playback. A change
+abandons the batch and discards the old cursor. On startup, the signature
+matcher parses each pattern once and skips candidates using its first
+literal byte. Ambiguous or missing signatures disable the affected extension.
 
 Damage starts a normal `MSG_START_SELF_REPAIR` message (`0x228`) and appends its
 object ID through the engine's normal message API. The engine decides eligibility,
@@ -109,22 +116,28 @@ The fix swaps both `getFrame()` reads in there for the current logic frame put t
 
 To make it rise smoothly instead of stepping 15 times a second, the whole thing runs in 1/240 s units (the three conversions point at a copy of `framesPerMs` x 8) and "now" adds the engine's between-ticks fraction.
 
-## Game speed (all three games)
+## Game speed and multiplayer timing
 
-All three games split each 15hz logic tick into 6 phases. Under 90 fps they batch a few phases per frame. At 90 and up it's one phase per frame and the next tick starts right after phase 6, so a tick always takes 6 drawn frames. That's exact at 90 if your PC holds it, but RA3 at 120 ran 20 ticks/s (33% fast), and any time a PC drew less than the target the game went slow-mo (TW on a laptop getting ~78 fps at a 120 target: 10.5 ticks/s). Measured by reading the logic frame counter (RA3) or counting phase wraps (C&C3) over 20 seconds.
+The default RA3 scheduler preserves the original two dispatches per tick.
+The engine runs phases 1–3 together and phases 4–6 together even at 120 FPS.
+The clock uses thirds of a millisecond, with 198 units per tick to match
+the stock two 33 ms frames. A held network tick is retried instead of
+announcing a new logic tick. Large delays resynchronise the timer.
+Interpolation stays in the half-tick that the dispatcher has reached.
+The engine sees its normal new-tick signal once on the first batch.
+The limiter carries fractional milliseconds forward. The interpolation
+window is extended so units keep moving beyond six drawn frames.
 
-The per-frame engine update (1.13 `0x62B920`, TW `0x54B0CE`) gets hooked in two spots and ticks are scheduled off the clock (`timeGetTime`, through the same helper the frame limiter uses) instead of by frame count:
-
-- time is kept in 1/3 ms units so a tick is exactly 200 and nothing drifts
-- a new tick starts once 66.67 ms have passed. If the network holds a tick back the engine reverts the phase, the hook sees that next frame and retries every frame like stock. More than 2 ticks behind it just resyncs instead of spiralling
-- every frame it runs whatever phases are due by the clock (`1 + floor(t * 6 / 200)`, so phase k runs once (k-1)/6 of the tick has gone by, same spacing as stock). On a fast PC some frames run nothing, on a slow one the hook runs the extra phases itself through the engine's phase dispatcher (vtable `+90h` in RA3, `+94h` in C&C3) and lets the original code do the last one
-- the interpolation value units blend with (`[engine+60h]` RA3, `+48h` C&C3) gets set every frame to (time since the frame this tick started on + this frame's length) / 200, max 1. So it goes up evenly to 1 by the last frame before the next tick (1/8 ... 8/8 at 120) with no frozen frames
-
-This runs at every frame rate. Under 90 the stock engine batched phases itself (and ran a bit slow, KW at 60 was 14.65 ticks/s), so the two places that do `fps / logic` and compare with 6 (phase dispatcher and tick boundary check) read `max(fps, 90)` instead, which keeps them in one-phase-per-call mode and leaves the batching to the clock. After the fix: RA3 14.99 ticks/s at 120 and 15.00 at 60, TW 15.00 at 120 (same laptop that did 10.5 before), KW 15.00 at 120 and 60.
-
-The frame limiter also cut its per-frame time down to whole ms (`trunc(66.67 / R)`): 8 ms at 120 is really 125 fps, about 4% fast (same at 60 and 240, 90 and stock 30 are about 1% fast). Now it carries the leftover into the next frame (8, 8, 9, ...). TW and KW get the same fix, their limiter calls `_ftol` instead (CNCStuff/cnc3_fps_patch found that block).
-
-RA3 also only interpolated a unit for 6 drawn frames after its last logic update (`frame - [drawable+130h] >= 6` skips interpolation in `0x558EC0` and `0x553090`), which is all a tick has at 90. At 120 with 8 frames a tick every unit froze for the last 2 frames of each tick and then jumped, so movement looked like it was running at a lower frame rate. Both checks use `fps/15 + 2` now. TW and KW have the same two checks (`frame - [drawable+138h] < 6`, different registers in each game) and get the same fix. Early v1.6 builds had this problem plus an interpolation value that maxed out too early, so units hitched and sometimes looked stuck.
+The test fixture runs the compiled scheduler, frame limiter and zoom
+wrappers against a model of the dispatcher. It checks all 15 supported
+FPS settings, a one-second network stall, recovery and the maximum zoom
+with a network object. Pairs of schedulers at 30/120, 60/165 and 240/90
+FPS must agree on the phase sequence across 300 ticks of modelled input,
+including late commands, a render hitch and a 32-bit timer wrap. A local
+LAN match with one human slot and AI confirms the runtime mode guards.
+These checks do not measure two-client desync.
+The older one-phase scheduling path is available only as a diagnostic
+option. The default patch and test fixture both call EmitScheduler.
 
 ## Camera scrolling (all three games)
 

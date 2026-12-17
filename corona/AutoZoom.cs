@@ -11,7 +11,7 @@ using System.Text;
 using System.Threading;
 
 [assembly: AssemblyTitle("RA3 single-player camera and auto-repair extensions")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 
 namespace SAGEUnlocked
 {
@@ -66,7 +66,7 @@ public static class AutoZoom
             if (text.Length == 0 || text[0] == ';' || text[0] == '#') continue;
             int equals = text.IndexOf('=');
             if (equals > 0 && text.Substring(0, equals).Trim().Equals(key, StringComparison.OrdinalIgnoreCase))
-                return text.Substring(equals + 1).Split(';')[0].Trim();
+                return text.Substring(equals + 1).Split(';', '#')[0].Trim();
         }
         return "";
     }
@@ -91,18 +91,30 @@ public static class AutoZoom
 
     public static int FindUnique(byte[] image, string pattern)
     {
-        string[] parts = pattern.Split(' ');
-        int result = -1;
-        for (int i = 0; i <= image.Length - parts.Length; i++)
+        // Parse once per signature, not once per candidate byte in a 10+ MB image.
+        string[] parts = pattern.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        int[] expected = new int[parts.Length];
+        int anchor = -1;
+        for (int j = 0; j < parts.Length; j++)
         {
+            expected[j] = parts[j] == "??" ? -1 : byte.Parse(parts[j], NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+            if (anchor < 0 && expected[j] >= 0) anchor = j;
+        }
+        if (anchor < 0) throw new InvalidDataException("Empty or wildcard-only signature");
+        int result = -1;
+        int last = image.Length - expected.Length;
+        for (int i = 0; i <= last; i++)
+        {
+            i = Array.IndexOf(image, (byte)expected[anchor], i + anchor, last - i + 1) - anchor;
+            if (i < 0) break;
             bool match = true;
-            for (int j = 0; j < parts.Length; j++)
-                if (parts[j] != "??" && image[i + j] != byte.Parse(parts[j], NumberStyles.HexNumber)) { match = false; break; }
+            for (int j = anchor + 1; j < expected.Length; j++)
+                if (expected[j] >= 0 && image[i + j] != expected[j]) { match = false; break; }
             if (!match) continue;
-            if (result >= 0) throw new InvalidDataException("Camera pattern was ambiguous");
+            if (result >= 0) throw new InvalidDataException("Game signature was ambiguous");
             result = i;
         }
-        if (result < 0) throw new InvalidDataException("Camera pattern was not found");
+        if (result < 0) throw new InvalidDataException("Game signature was not found");
         return result;
     }
 
@@ -132,7 +144,7 @@ public static class AutoZoom
         string ini = Path.Combine(dir, "SAGEUnlocked.ini");
         if (ReadIni(ini, "autozoom") != "1") { Log(dir, "autozoom=0, original behavior"); return; }
         float factor;
-        if (!float.TryParse(ReadIni(ini, "zoom"), NumberStyles.Float, CultureInfo.InvariantCulture, out factor) || factor <= 1 || factor > 1.5f)
+        if (!float.TryParse(ReadIni(ini, "zoom"), NumberStyles.Float, CultureInfo.InvariantCulture, out factor) || !(factor > 1 && factor <= 1.5f))
             throw new InvalidDataException("autozoom requires zoom between 1 and 1.5");
         ProcessModule module = Process.GetCurrentProcess().MainModule;
         string name = Path.GetFileName(module.FileName);

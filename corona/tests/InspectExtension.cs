@@ -15,6 +15,7 @@ public static class InspectExtension
         try
         {
             VerifyRepairDefaults();
+            VerifySignatures();
             string output = args[0];
             File.WriteAllBytes(Path.Combine(output, "reset-stub.bin"),
                 AutoZoom.MakeStub(0x900000, 0xA00000));
@@ -38,7 +39,14 @@ public static class InspectExtension
             if (entry == null || !entry.IsStatic || entry.ReturnType != typeof(int))
                 throw new MissingMethodException("Expected static int SAGEUnlocked.DllEntry.Run(string)");
             Console.WriteLine("Core entry verified: " + core.GetName().Name + " " + entry);
+            string settings = Path.Combine(output, "settings-test.ini");
+            File.WriteAllText(settings, "fps = 90 ; cap\r\nzoom=1.25 # maximum\r\n");
+            var read = core.GetType("Program", true).GetMethod("ReadIni", StaticMethods);
+            if ((string)read.Invoke(null, new object[] { settings, "fps" }) != "90" ||
+                (string)read.Invoke(null, new object[] { settings, "zoom" }) != "1.25")
+                throw new InvalidDataException("Inline settings comments broke core configuration");
             VerifyParticleShader(core);
+            TimingFixture.Emit(core, output);
             var expiryStub = core.GetType("Program", true).GetMethod("MakeParticleExpiryStub", StaticMethods);
             File.WriteAllBytes(Path.Combine(output, "particle-expiry-stub.bin"),
                 (byte[])expiryStub.Invoke(null, new object[] { 0x100000u, 0xE00000u, 29u }));
@@ -56,6 +64,7 @@ public static class InspectExtension
                 Console.WriteLine("Game-system global: 0x{0:X}", BitConverter.ToUInt32(image, clock + 2));
                 VerifyParticleSites(core, image);
                 var repair = AutoRepair.Inspect(image, 0x400000);
+                VerifyTimingSites(core.GetType("Program", true), image, repair.Network);
                 Console.WriteLine("Repair sites: queue=0x{0:X}, player global=0x{1:X}, append ID=0x{2:X}, replay guard verified",
                     repair.CreateMessage, repair.Players, repair.AddObjectId);
             }
@@ -69,6 +78,41 @@ public static class InspectExtension
     }
 
     const BindingFlags StaticMethods = BindingFlags.NonPublic | BindingFlags.Static;
+
+    static void VerifyTimingSites(Type core, byte[] image, uint network)
+    {
+        Func<string, object[], object> call = (name, args) => core.GetMethod(name, StaticMethods).Invoke(null, args);
+        uint render = (uint)call("FindRenderFps", new object[] { image });
+        var pacing = (System.Collections.Generic.List<uint>)call("FindPacingSites", new object[] { image, render, render - 4 });
+        object sched = call("FindScheduler", new object[] { image });
+        object[] zoom = { image, 0u }, limiter = { image, false };
+        if (sched == null || pacing.Count != 7 ||
+            pacing.Count(at => (bool)call("IsPhaseRatioSite", new object[] { image, at })) != 2 ||
+            (uint)call("FindZoomSite", zoom) == 0 || (uint)zoom[1] != network ||
+            (uint)call("FindLimiterRounding", limiter) == 0 || !(bool)limiter[1] ||
+            (uint)call("FindUnpackProgress", new object[] { image }) == 0)
+            throw new InvalidDataException("Missing or conflicting RA3 timing, network, zoom or construction signature");
+        call("FindFastForward", new object[] { image, sched });
+        if ((uint)sched.GetType().GetField("FfGlobal").GetValue(sched) == 0)
+            throw new InvalidDataException("Replay fast-forward signature missing");
+        Console.WriteLine("PASS: 7 pacing reads, both phase ratios, limiter, scheduler, replay fast-forward, construction and shared network guard");
+    }
+
+    static void VerifySignatures()
+    {
+        byte[] image = { 1, 2, 1, 2, 0xFE };
+        if (AutoZoom.FindUnique(image, "01 ?? 01") != 0 ||
+            AutoZoom.FindUnique(image, "?? 02 FE") != 2 ||
+            AutoZoom.FindUnique(image, "FE") != 4)
+            throw new InvalidDataException("Signature boundaries are incorrect");
+        foreach (string pattern in new[] { "01 02", "01 ??", "??", "", "FE 01", "01 02 01 02 FE FF" })
+        {
+            try { AutoZoom.FindUnique(image, pattern); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidDataException("Ambiguous or absent signature accepted");
+        }
+        Console.WriteLine("PASS: unique, ambiguous, missing and boundary signatures");
+    }
 
     static void VerifyRepairDefaults()
     {

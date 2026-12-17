@@ -84,32 +84,10 @@ jobs:
           python -m pip install unicorn==2.1.4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./corona/Build.ps1 -Verify
-      - name: Package and verify the six installation files
+      - name: Build and verify the offline installer, restore and complete package
         id: package
-        shell: python
-        run: |
-          import hashlib
-          import os
-          from pathlib import Path
-          from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
-
-          files = [
-            'corona/build/SAGECorona.1.2.dll', 'corona/build/CnCFpsUnlocker.dll',
-            'corona/SAGEUnlocked.ini', 'README.md', 'README.upstream.md', 'LICENSE'
-          ]
-          package = Path('SAGE-Unlocked-Corona.zip')
-          with ZipFile(package, 'w', ZIP_DEFLATED) as archive:
-              for path in map(Path, files):
-                  archive.writestr(ZipInfo(path.name), path.read_bytes(), compress_type=ZIP_DEFLATED)
-          with ZipFile(package) as archive:
-              if archive.namelist() != [Path(file).name for file in files]:
-                  raise SystemExit('Unexpected archive contents')
-              for path in map(Path, files):
-                  if not path.stat().st_size or archive.read(path.name) != path.read_bytes():
-                      raise SystemExit(f'Empty or mismatched file: {path.name}')
-          digest = hashlib.sha256(package.read_bytes()).hexdigest()
-          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
-              print(f'digest=sha256:{digest}', file=output)
+        shell: pwsh
+        run: python -I corona/setup/package.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: needs.source.outputs.approved == github.sha && github.ref == 'refs/heads/release'
         with:
