@@ -42,33 +42,18 @@ def windows_text(text):
     return (text.replace("\r\n", "\n").rstrip() + "\n").replace("\n", "\r\n").encode("utf-8-sig")
 
 
-def archive(files):
+def archive(exe, guide):
+    files = {EXE: exe, GUIDE: guide}
     stream = io.BytesIO()
     with ZipFile(stream, "w") as z:
         for name, data in files.items():
-            if not data or ".." in name or name.startswith("/") or ":" in name:
+            if not data or "/" in name or "\\" in name or ":" in name:
                 raise ValueError("Invalid member " + name)
             z.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED)
     with ZipFile(stream) as z:
-        if z.namelist() != list(files) or any(z.read(k) != v for k, v in files.items()):
+        if z.namelist() != [EXE, GUIDE] or z.read(EXE) != exe or z.read(GUIDE) != guide:
             raise ValueError("Package verification failed")
     return stream.getvalue()
-
-
-def sources():
-    # Only include source files, never a local checkout, recordings or test builds.
-    names = ["LICENSE", "README.md", "README.upstream.md", "docs/TECHNICAL.md",
-             "dll/proxy.c", "dll/build.bat", "src/Unlocker.cs", "corona/Build.ps1", "corona/SAGEUnlocked.ini",
-             "corona/AutoRepair.cs", "corona/AutoZoom.cs", "corona/RepairControl.cs",
-             "corona/StartupZoom.cs", "corona/TraceHooks.cs", "corona/setup/GameLocator.cs",
-             "corona/setup/InstallerEngine.cs", "corona/setup/ModSettings.cs", "corona/setup/Setup.cs",
-             "corona/setup/Controls.cs", "corona/setup/Mark.cs",
-             "corona/setup/setup.manifest", "corona/setup/package.py", "corona/setup/instructions.txt"]
-    for name in ("BridgeSmoke.cs", "MockCore.cs", "InspectExtension.cs", "TimingFixture.cs",
-                 "NativeRepairSmoke.cs", "InstallerTest.cs", "SettingsTest.cs", "verify_startup.py", "verify_repair.py",
-                 "verify_timing.py"):
-        names.append("corona/tests/" + name)
-    return archive({n: (ROOT / n).read_bytes() for n in names})
 
 
 def build(path, payload):
@@ -105,17 +90,13 @@ def main():
     }
     with tempfile.TemporaryDirectory(prefix="CoronaSetup-") as temp:
         exe = build(Path(temp), payload)
-    members = {EXE: exe, GUIDE: windows_text((SETUP / "instructions.txt").read_text(encoding="utf-8-sig"))}
-    members.update({"手动安装/" + k: v for k, v in payload.items()})
-    members["开源资料/LICENSE.txt"] = (ROOT / "LICENSE").read_bytes()
-    members["开源资料/源码与构建说明.zip"] = sources()
-    members["开源资料/SHA256.txt"] = windows_text("\n".join(digest(data) + "  " + n for n, data in members.items()))
-    package = archive(members)
+    guide = windows_text((SETUP / "instructions.txt").read_text(encoding="utf-8-sig"))
+    package = archive(exe, guide)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(package)
     if args.output.read_bytes() != package:
         raise IOError("Saved ZIP differs from verified contents")
-    print("PASS: verified one-click installer, manual payload, guide and sources", digest(package))
+    print("PASS: verified two-file ZIP with installer and instructions", digest(package))
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             print("digest=sha256:" + digest(package), file=output)

@@ -33,6 +33,8 @@ Windows 版《红色警戒 3》1.12 / 1.13。默认目标 120 FPS，单机开局
 python -I corona/setup/package.py
 ```
 
-生成 `SAGE-Unlocked-Corona.zip`。打包时下载并核验上游 1.9.5 加载器。离线构建可给第二条命令加上 `--loader "手动安装\d3d9.dll"`，路径指向解压出的加载器。自行编译加载器可用 32 位 MinGW 和 `dll\build.bat`，正式安装包只接受已核验版本。技术细节见[实现说明](docs/TECHNICAL.md)。
+生成的 `SAGE-Unlocked-Corona.zip` 仅含一键安装器和安装说明。源码和许可证可在对应版本的 GitHub 发布页通过 **Source code (zip)** 获取。
+
+打包时自动下载并核验上游 1.9.5 加载器。离线构建时可在第二条命令后加 `--loader "D:\SAGE\d3d9.dll"`，替换为本地红警 3 加载器的实际路径。自行编译加载器可用 32 位 MinGW 和 `dll\build.bat`，正式安装包只接受已核验版本。技术细节见[实现说明](docs/TECHNICAL.md)。
 
 基于 TheeHorse 的 [SAGE Unlocked v1.9.5](https://github.com/TheeHorse/SAGE-Unlocked/tree/v1.9.5) 独立维护。源码遵循 [GPL-3.0](LICENSE)，保留[上游说明](README.upstream.md)及原有许可声明。
