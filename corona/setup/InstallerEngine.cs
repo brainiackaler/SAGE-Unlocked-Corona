@@ -18,8 +18,66 @@ namespace CoronaPack
             "CnCFpsUnlocker.original.dll", "CnCFpsUnlocker.dll", "SAGEUnlocked.ini", "d3d9.dll"
         };
 
-        internal static void Install(string root) { Change(root, false); }
-        internal static void Restore(string root) { Change(root, true); }
+        enum ActionKind { Install, Restore, Settings }
+        internal static void Install(string root) { Change(root, ActionKind.Install, null, null); }
+        internal static void Restore(string root) { Change(root, ActionKind.Restore, null, null); }
+
+        internal sealed class Selection
+        {
+            internal readonly string Root, Version;
+            internal readonly byte[] Fingerprint;
+            internal readonly SettingsDocument Document;
+            internal bool CanSave { get { return Version != null; } }
+            internal Selection(string root, byte[][] current, byte[][] payload)
+            {
+                Root = root;
+                Fingerprint = Describe(current);
+                Version = MatchesPackage(current, payload) ? "1.3" : InstalledVersion(root, current, payload);
+                Document = new SettingsDocument(current[Config] ?? payload[Config], Version == "1.2");
+            }
+        }
+
+        internal static ModSettings Defaults()
+        {
+            return new SettingsDocument(Package()[Config]).Values;
+        }
+
+        internal static Selection Inspect(string root)
+        {
+            string path = CheckRoot(root);
+            byte[][] files = ReadFiles(Path.Combine(path, "Data"), "");
+            return new Selection(path, files, Package());
+        }
+
+        // Check the assembly metadata without loading or running a game plugin.
+        // An existing v1.2 installation can be configured without upgrading it.
+        static string InstalledVersion(string root, byte[][] files, byte[][] payload)
+        {
+            if (files[Config] == null || files[0] == null || files[1] == null ||
+                !Same(files[Loader], payload[Loader])) return null;
+            try
+            {
+                string data = Path.Combine(root, "Data");
+                var core = AssemblyName.GetAssemblyName(Path.Combine(data, Names[0]));
+                var bridge = AssemblyName.GetAssemblyName(Path.Combine(data, Names[1]));
+                if (core.Name != "CnCFpsUnlocker" || bridge.Version == null) return null;
+                string version = bridge.Version.ToString(2);
+                return (version == "1.2" || version == "1.3") && bridge.Name == "SAGECorona." + version ? version : null;
+            }
+            catch (BadImageFormatException) { return null; }
+            catch (IOException) { return null; }
+        }
+
+        internal static void InstallSelected(Selection state, ModSettings settings)
+        {
+            Change(state.Root, ActionKind.Install, state, settings);
+        }
+
+        internal static void SaveSettings(Selection state, ModSettings settings)
+        {
+            if (!state.CanSave) throw new IOException("请先安装补丁。");
+            Change(state.Root, ActionKind.Settings, state, settings);
+        }
 
         internal static bool HasBackup(string root)
         {
@@ -38,12 +96,16 @@ namespace CoronaPack
             try
             {
                 byte[][] current = ReadFiles(Path.Combine(CheckRoot(root), "Data"), "");
-                byte[][] package = Package();
-                for (int i = 0; i < Names.Length; ++i)
-                    if (current[i] == null || (i != Config && !Same(current[i], package[i]))) return false;
-                return true;
+                return MatchesPackage(current, Package());
             }
             catch { return false; }
+        }
+
+        static bool MatchesPackage(byte[][] current, byte[][] package)
+        {
+            for (int i = 0; i < Names.Length; ++i)
+                if (current[i] == null || (i != Config && !Same(current[i], package[i]))) return false;
+            return true;
         }
 
         static bool CheckPath(string path, bool folder)
@@ -103,7 +165,7 @@ namespace CoronaPack
             return files;
         }
 
-        static bool Same(byte[] left, byte[] right)
+        internal static bool Same(byte[] left, byte[] right)
         {
             if (left == right) return true;
             if (left == null || right == null || left.Length != right.Length) return false;
@@ -201,18 +263,18 @@ namespace CoronaPack
             }
         }
 
-        static void Change(string root, bool restore)
+        static void Change(string root, ActionKind kind, Selection state, ModSettings settings)
         {
             using (Mutex gate = new Mutex(false, @"Local\SAGE_Corona_Installer_v1"))
             {
                 try { if (!gate.WaitOne(0)) throw new IOException("安装器正在工作，请稍后再试。"); }
                 catch (AbandonedMutexException) { }
-                try { Apply(CheckRoot(root), restore); }
+                try { Apply(CheckRoot(root), kind, state, settings); }
                 finally { gate.ReleaseMutex(); }
             }
         }
 
-        static void Apply(string root, bool restore)
+        static void Apply(string root, ActionKind kind, Selection state, ModSettings settings)
         {
             foreach (string name in new[] { "RA3", "RA3_1.12", "RA3_1.13", "RA3_1.12.game", "RA3_1.13.game" })
             {
@@ -222,16 +284,24 @@ namespace CoronaPack
             }
             string data = Path.Combine(root, "Data"), backup = Path.Combine(root, BackupName);
             byte[][] before = ReadFiles(data, ""), payload = Package();
-            bool previous = CheckPath(backup, true);
+            if (state != null && !Same(Describe(before), state.Fingerprint))
+            {
+                string action = state.Document.Values.Equals(settings) ? "重新读取" : "撤销更改";
+                throw new IOException("配置或补丁已被其他程序修改。请点“" + action + "”加载最新设置。");
+            }
+            bool restore = kind == ActionKind.Restore;
+            bool previous = kind != ActionKind.Settings && CheckPath(backup, true);
             if (restore && !previous) throw new IOException("未找到本安装包创建的备份。");
             if (before[Loader] != null && !Same(before[Loader], payload[Loader]))
                 throw new IOException("Data 下已有其他版本的 d3d9.dll。已停止操作，原文件未更改。请先确认它与补丁是否兼容。");
             byte[][] original = previous ? ReadBackup(backup) : before;
-            byte[][] target = restore ? original : payload;
-            // A manual install or upstream 1.9.5 may have a customised INI even
-            // on the first run of this installer. Preserve it byte-for-byte.
-            if (!restore && before[Config] != null) target[Config] = before[Config];
-            if (!previous) SaveBackup(backup, before);
+            byte[][] target = restore ? original : kind == ActionKind.Settings ? (byte[][])before.Clone() : payload;
+            // A settings-only save never replaces DLLs or takes ownership of the
+            // installation backup. Untouched settings keep their exact original bytes.
+            if (state != null) target[Config] = state.Document.Render(settings);
+            else if (!restore && before[Config] != null) target[Config] = before[Config];
+            bool createBackup = kind == ActionKind.Install && !previous;
+            if (createBackup) SaveBackup(backup, before);
             int changed = 0;
             try
             {
@@ -267,7 +337,7 @@ namespace CoronaPack
                     catch { complete = false; }
                 }
                 if (!complete) throw new IOException("操作中断，部分文件未能恢复。请保留 " + BackupName + " 并重试还原。", error);
-                if (!previous) CleanSnapshot(backup, before);
+                if (createBackup) CleanSnapshot(backup, before);
                 throw;
             }
         }

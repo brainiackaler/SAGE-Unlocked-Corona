@@ -61,10 +61,11 @@ def sources():
              "dll/proxy.c", "dll/build.bat", "src/Unlocker.cs", "corona/Build.ps1", "corona/SAGEUnlocked.ini",
              "corona/AutoRepair.cs", "corona/AutoZoom.cs", "corona/RepairControl.cs",
              "corona/StartupZoom.cs", "corona/TraceHooks.cs", "corona/setup/GameLocator.cs",
-             "corona/setup/InstallerEngine.cs", "corona/setup/Setup.cs", "corona/setup/Mark.cs",
+             "corona/setup/InstallerEngine.cs", "corona/setup/ModSettings.cs", "corona/setup/Setup.cs",
+             "corona/setup/Controls.cs", "corona/setup/Mark.cs",
              "corona/setup/setup.manifest", "corona/setup/package.py", "corona/setup/instructions.txt"]
     for name in ("BridgeSmoke.cs", "MockCore.cs", "InspectExtension.cs", "TimingFixture.cs",
-                 "NativeRepairSmoke.cs", "InstallerTest.cs", "verify_startup.py", "verify_repair.py",
+                 "NativeRepairSmoke.cs", "InstallerTest.cs", "SettingsTest.cs", "verify_startup.py", "verify_repair.py",
                  "verify_timing.py"):
         names.append("corona/tests/" + name)
     return archive({n: (ROOT / n).read_bytes() for n in names})
@@ -81,9 +82,13 @@ def build(path, payload):
                                "/win32manifest:" + str(SETUP / "setup.manifest"),
                                "/r:System.Drawing.dll", "/r:System.Windows.Forms.dll", "/r:System.Core.dll"] +
                    ["/resource:" + n + "," + n for n in payload] +
-                   [SETUP / n for n in ("Setup.cs", "GameLocator.cs", "InstallerEngine.cs")], cwd=path, check=True)
+                   [SETUP / n for n in ("Setup.cs", "Controls.cs", "ModSettings.cs", "GameLocator.cs",
+                                        "InstallerEngine.cs")], cwd=path, check=True)
     subprocess.run(compiler + ["/out:InstallerTest.exe", ROOT / "corona/tests/InstallerTest.cs"], cwd=path, check=True)
     subprocess.run([path / "InstallerTest.exe"], cwd=path, check=True)
+    subprocess.run(compiler + ["/out:SettingsTest.exe", "/r:System.Core.dll", "/r:System.Drawing.dll",
+                               "/r:System.Windows.Forms.dll", ROOT / "corona/tests/SettingsTest.cs"], cwd=path, check=True)
+    subprocess.run([path / "SettingsTest.exe"], cwd=path, check=True, timeout=45)
     return (path / "CoronaSetup.exe").read_bytes()
 
 
