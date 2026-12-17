@@ -62,7 +62,8 @@ public static class NativeRepairSmoke
             W(module+0x30,0); W(world+0x50,2016); scan(); Require(R(data+24)==2,"Subsequent native injury failed");
             W(globals+4,0xDEADBEEF); W(globals,0); scan();
             Require(R(data+4)==3 && R(data+24)==2,"Network guard touched an invalid world or issued a command");
-            W(data,0); scan(); Require(R(data+4)==2,"Native switch did not disable commands");
+            W(data,0); scan(); Require(R(data+4)==3,"Network mode must take priority over the local switch");
+            W(globals+4,0); W(globals,world); scan(); Require(R(data+4)==2,"Native switch did not disable commands");
             Console.WriteLine("PASS: real x86 execution, native call ABI, scan, repair command, deduplication, repeated injury and network/off guards");
             return 0;
         } catch(Exception error) { Console.Error.WriteLine(error); return 1; }
