@@ -12,9 +12,9 @@ These games are locked to 30 fps and if you just unlock them the whole game spee
 
 Either way there's no launch option to set, you just play the game like normal (Steam, EA app, disc, whatever).
 
-**With the setup:** grab `SAGE-Unlocked-Setup.exe` from [Releases](https://github.com/TheeHorse/SAGE-Unlocked/releases/tag/v1.9.5) and run it. It finds your games, pick a frame rate and hit **Next**. If it doesn't find a game (EA app, Origin, disc in a weird spot) use **Add game folder...** and pick the game's install folder.
+**With the setup:** grab `SAGE-Unlocked-Setup.exe` from [Releases](https://github.com/TheeHorse/SAGE-Unlocked/releases/tag/v1.9.6) and run it. It finds your games, pick a frame rate and hit **Next**. If it doesn't find a game (EA app, Origin, disc in a weird spot) use **Add game folder...** and pick the game's install folder.
 
-**By hand, no exe at all:** grab `SAGE-Unlocked.zip` from [Releases](https://github.com/TheeHorse/SAGE-Unlocked/releases/tag/v1.9.5) and copy the three files for your game next to the game's actual exe:
+**By hand, no exe at all:** grab `SAGE-Unlocked.zip` from [Releases](https://github.com/TheeHorse/SAGE-Unlocked/releases/tag/v1.9.6) and copy the three files for your game next to the game's actual exe:
 
 | Game | Files | Put them in |
 |---|---|---|
@@ -32,21 +32,6 @@ Either way there's no launch option to set, you just play the game like normal (
 To change the fps run the setup again or edit `SAGEUnlocked.ini` (the zip has ready-made ones for each fps in `FPS presets`). To uninstall delete `d3d9.dll` / `dinput8.dll`.
 
 **Updating?** Just install over the old version. Up to 1.9.4 the ini was called `RA3HighFps.ini`, the setup renames it for you and an old one still works if it's the only one there. Coming from v1.6 or older, clear the Steam launch option (right-click the game > Properties > Launch Options) or delete the old `RA3HighFps.exe`, otherwise the old version patches first and the new fixes don't run. The setup handles the exe for you.
-
-## What it fixes
-
-Unlocking the frame rate is the easy part. Lots of things in these games count drawn frames instead of time, so at 120 fps they'd run 4x fast or look choppy. These are fixed:
-
-- **Game speed:** game logic runs off the real clock, so the game stays at normal speed even when your PC can't hold the fps
-- **Smooth movement:** units, turrets turning, knocked over lamp posts falling
-- **Camera:** scrolling, numpad zoom and rotate, screen shake
-- **Effects:** particles, tracers, lasers, fades, blinking markers, unit flashes, all at normal speed and without the white flicker
-- **RA3 construction:** Soviet and Empire buildings build up at the right speed instead of popping up instantly
-- **Timers:** double tap to jump to a group, radar and marker timers
-- **TW / KW:** flamethrower crash, money tick sound, credit popups
-- **Replays:** fast forward works
-
-Every fix shows up by name in `SAGEUnlocked.log`. If one causes trouble you can turn it off on its own with `skip=` in the ini (e.g. `skip=turrets`).
 
 ## Picking a frame rate
 
@@ -71,6 +56,10 @@ Tested on the **Steam** versions (RA3 1.13, Uprising, Tiberium Wars 1.10, Kane's
 Stuff that isn't about frame rate. Off unless you turn it on in the setup (or the ini).
 
 - **Camera zoom-out (RA3):** lets you zoom out further (1.25x or 1.5x). Only in skirmish and campaign, online and LAN always use normal zoom so nobody gets an advantage. Further out, the game stops drawing the ground (and water) at the top of the screen on maps with big height differences, so 1.5x is the max.
+- **Camera zoom-in (RA3):** lets you zoom in further (0.75x or 0.5x, `zoomin=` in the ini). Same rule as zoom-out: skirmish and campaign only.
+- **Sharper shadows (experimental, RA3, Uprising, Tiberium Wars and Kane's Wrath):** raises the shadow map from the game's 2048 (at max settings) to 4096, 8192 or 16384 (`shadowmap=` in SAGEUnlocked.ini, or pick it in the setup). 8192 uses about 512 MB of video memory, 16384 about 2 GB.
+
+![Shadows at 16384, 8192, 4096 and the game's max settings](docs/shadows.jpg)
 
 ## Is it safe?
 
