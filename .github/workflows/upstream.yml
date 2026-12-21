@@ -1,0 +1,46 @@
+name: Check SAGE Unlocked releases
+
+on:
+  schedule:
+    - cron: '17 1 * * *' # 北京时间 09:17
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/upstream/**'
+      - '.github/workflows/upstream.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -v -s .github/upstream
+
+  check:
+    if: >-
+      github.repository == 'brainiackaler/SAGE-Unlocked-Corona' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: sage-upstream-release
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check stable releases and previews
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/upstream/check.py --publish

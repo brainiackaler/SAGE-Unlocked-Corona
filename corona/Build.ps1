@@ -17,7 +17,8 @@ function Build-Assembly([string]$Output, [string]$Target, [string[]]$Sources, [s
 $core = Join-Path $build 'CnCFpsUnlocker.dll'
 $bridge = Join-Path $build 'SAGECorona.1.2.dll'
 $sources = 'AutoZoom.cs', 'TraceHooks.cs', 'StartupZoom.cs', 'AutoRepair.cs', 'RepairControl.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
-Build-Assembly $core 'library' (Join-Path $PSScriptRoot '..\src\Unlocker.cs') '/r:System.Core.dll'
+$coreSources = & (Join-Path $PSScriptRoot 'PrepareCore.ps1') -Build $build
+Build-Assembly $core 'library' $coreSources '/r:System.Core.dll'
 Build-Assembly $bridge 'library' $sources
 Write-Output "Built $core and $bridge"
 if (-not $Verify -and -not $GameFile) { return }

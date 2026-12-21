@@ -81,7 +81,9 @@ public static class InspectExtension
 
     static void VerifyParticleShader(Assembly core)
     {
-        MethodInfo edit = core.GetType("ParticleShader", true).GetMethod("Edit", StaticMethods);
+        Type upstream = core.GetType("PfxShader");
+        MethodInfo edit = (upstream ?? core.GetType("ParticleShader", true))
+            .GetMethod("Edit", StaticMethods | BindingFlags.Public);
         uint[] shader = {
             0xFFFE0300,
             0x03000002, 0x80010000, 0xA0000026, 0x91FF0001, // add r0.x, c38.x, -v1.w
@@ -90,7 +92,8 @@ public static class InspectExtension
             0x03000005, 0x80080001, 0x80000000, 0x80AA0001, // mul r1.w, r0.x, r1.z
             0x0000FFFF
         };
-        uint[] edited = (uint[])edit.Invoke(null, new object[] { shader, 0.875f });
+        object[] inputs = upstream == null ? new object[] { shader, 0.875f } : new object[] { shader, 0.875f, null };
+        uint[] edited = (uint[])edit.Invoke(null, inputs);
         uint[] expected = {
             0xFFFE0300,
             0x05000051, 0xA00F00FF, 0x3F600000, 0x3F800000, 0, 0, // def c255, 0.875, 1, 0, 0
@@ -105,7 +108,7 @@ public static class InspectExtension
         if (edited == null || !edited.SequenceEqual(expected))
             throw new InvalidDataException("Particle shader expiry or colour clamp is incorrect");
         shader[4] = 0x91FF0002; // A different vertex input is outside the particle signature.
-        if (edit.Invoke(null, new object[] { shader, 0.875f }) != null)
+        if (edit.Invoke(null, inputs) != null)
             throw new InvalidDataException("An unrelated shader matched the particle signature");
         Console.WriteLine("PASS: particle expiry, colour clamp and shader signature");
     }
@@ -114,11 +117,26 @@ public static class InspectExtension
     {
         Type patcher = core.GetType("Program", true);
         uint render = (uint)patcher.GetMethod("FindRenderFps", StaticMethods).Invoke(null, new object[] { image });
-        object[] expiryArgs = { image, render, 0u };
-        uint expiry = (uint)patcher.GetMethod("FindParticleExpiry", StaticMethods).Invoke(null, expiryArgs);
-        object clock = patcher.GetMethod("FindEffectClock", StaticMethods).Invoke(null, new object[] { image, render });
-        if (expiry == 0 || clock == null)
+        uint expiry, time;
+        object[] args = { image, render };
+        MethodInfo cull = patcher.GetMethod("FindPfxCull", StaticMethods);
+        if (cull != null)
+        {
+            object sites = cull.Invoke(null, args);
+            if (sites == null) throw new InvalidDataException("RA3 particle removal signature is missing");
+            expiry = (uint)sites.GetType().GetField("Site").GetValue(sites);
+            time = (uint)sites.GetType().GetField("Time").GetValue(sites);
+        }
+        else
+        {
+            object[] expiryArgs = { image, render, 0u };
+            expiry = (uint)patcher.GetMethod("FindParticleExpiry", StaticMethods).Invoke(null, expiryArgs);
+            time = (uint)expiryArgs[2];
+        }
+        string clockName = cull == null ? "FindEffectClock" : "FindClockAdvance";
+        object clock = patcher.GetMethod(clockName, StaticMethods).Invoke(null, args);
+        if (expiry == 0 || time == 0 || clock == null)
             throw new InvalidDataException("RA3 particle expiry or clock signature is missing");
-        Console.WriteLine("Particle expiry call: 0x{0:X}, W3D time: 0x{1:X}", expiry, expiryArgs[2]);
+        Console.WriteLine("Particle expiry call: 0x{0:X}, W3D time: 0x{1:X}", expiry, time);
     }
 }
