@@ -41,6 +41,7 @@ Source: "{#Files}\RA3HighFps.exe"; Flags: dontcopy
 var
   GamePage: TWizardPage;
   GameList: TNewCheckListBox;
+  GameHint: TNewStaticText;
   FpsBox, ZoomBox: TNewComboBox;
   ZoomCheck: TNewCheckBox;
   GameNames, GameDirs: array of String;
@@ -225,12 +226,18 @@ begin
   else Result := IsBfme2Folder(dir);
 end;
 
-function Known(dir: String): Boolean;
-var i: Integer;
+function GameIndex(dir: String): Integer;
+var i: Integer; path: String;
 begin
-  Result := False;
+  Result := -1;
+  path := Norm(dir);
   for i := 0 to GetArrayLength(GameDirs) - 1 do
-    if Norm(GameDirs[i]) = Norm(dir) then begin Result := True; exit; end;
+    if Norm(GameDirs[i]) = path then begin Result := i; exit; end;
+end;
+
+function Known(dir: String): Boolean;
+begin
+  Result := GameIndex(dir) >= 0;
 end;
 
 procedure AddGame(name, dir: String);
@@ -333,6 +340,30 @@ begin
   ZoomBox.Enabled := ZoomCheck.Checked;
 end;
 
+procedure UpdateGameHint;
+begin
+  if GetArrayLength(GameDirs) > 0 then GameHint.Caption := 'Install for the checked games:'
+  else GameHint.Caption := 'No games found automatically. Use "Add game folder..." below.';
+end;
+
+procedure SelectFolder(dir: String);
+var idx: Integer;
+begin
+  idx := GameIndex(dir);
+  if idx >= 0 then
+    GameHint.Caption := 'Folder already listed. Review the highlighted game.'
+  else
+  begin
+    AddGame(GameName(dir), dir);
+    idx := GetArrayLength(GameDirs) - 1;
+    GameList.AddCheckBox(GameNames[idx], '', 0, True, True, False, False, nil);
+    UpdateGameHint;
+  end;
+  { Preserve any existing check mark when returning to a folder. }
+  GameList.ItemIndex := idx;
+  if GameList.CanFocus then WizardForm.ActiveControl := GameList;
+end;
+
 procedure AddFolderClick(Sender: TObject);
 var dir: String;
 begin
@@ -343,9 +374,7 @@ begin
     MsgBox('That doesn''t look like a supported game folder (no .SkuDef files, or not a BFME2 / RotWK folder).', mbError, MB_OK);
     exit;
   end;
-  if Known(dir) then exit;
-  AddGame(GameName(dir), dir);
-  GameList.AddCheckBox(GameNames[GetArrayLength(GameNames) - 1], '', 0, True, True, False, False, nil);
+  SelectFolder(dir);
 end;
 
 procedure InitializeWizard;
@@ -356,14 +385,13 @@ begin
 
   GamePage := CreateCustomPage(wpWelcome, 'Select Games', 'Which games should the FPS Unlocker be installed for?');
 
-  lbl := TNewStaticText.Create(GamePage);
-  lbl.Parent := GamePage.Surface;
-  if GetArrayLength(GameDirs) > 0 then lbl.Caption := 'Install for these games:'
-  else lbl.Caption := 'No games found automatically. Use "Add game folder..." below.';
+  GameHint := TNewStaticText.Create(GamePage);
+  GameHint.Parent := GamePage.Surface;
+  UpdateGameHint;
 
   GameList := TNewCheckListBox.Create(GamePage);
   GameList.Parent := GamePage.Surface;
-  GameList.SetBounds(0, lbl.Top + lbl.Height + ScaleY(6), GamePage.SurfaceWidth, ScaleY(96));
+  GameList.SetBounds(0, GameHint.Top + GameHint.Height + ScaleY(6), GamePage.SurfaceWidth, ScaleY(96));
   for i := 0 to GetArrayLength(GameDirs) - 1 do
     GameList.AddCheckBox(GameNames[i], '', 0, True, True, False, False, nil);   { same order as GameDirs }
 
@@ -536,7 +564,6 @@ begin
       if Done <> '' then Done := Done + ', ';
       Done := Done + GameList.ItemCaption[i];
     end;
-  { one line, the finish page only has room for a few lines }
   Done := 'Installed at ' + IntToStr(fps) + ' fps for ' + Done + '.' + #13#10#13#10 +
           'Just start the games like you normally do. Run this setup again to change the fps.';
   if OldLauncher then
@@ -545,10 +572,26 @@ begin
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
+var summary: TNewMemo; space: Integer;
 begin
+  if CurPageID = GamePage.ID then
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
   if CurPageID = wpFinished then
   begin
     WizardForm.FinishedLabel.Caption := Done;
-    WizardForm.FinishedLabel.Height := WizardForm.FinishedPage.ClientHeight - WizardForm.FinishedLabel.Top;
+    WizardForm.FinishedLabel.AdjustHeight;
+    space := WizardForm.FinishedPage.ClientHeight - WizardForm.FinishedLabel.Top;
+    if WizardForm.FinishedLabel.Height > space then
+    begin
+      WizardForm.FinishedLabel.Visible := False;
+      summary := TNewMemo.Create(WizardForm);
+      summary.Parent := WizardForm.FinishedPage;
+      summary.SetBounds(WizardForm.FinishedLabel.Left, WizardForm.FinishedLabel.Top,
+                        WizardForm.FinishedLabel.Width, space);
+      summary.ReadOnly := True;
+      summary.WordWrap := True;
+      summary.ScrollBars := ssVertical;
+      summary.Text := Done;
+    end;
   end;
 end;
