@@ -9,7 +9,8 @@ public static class RepairControl
     [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] struct Message { public IntPtr Window; public uint Id; public UIntPtr W; public IntPtr L; public uint Time; public Point Position; public uint Private; }
-    static IntPtr toast;
+    static IntPtr toast, toastFont;
+    static int toastDpi;
     static long hideAt;
     const int KeyId = 0x5241;
 
@@ -52,7 +53,10 @@ public static class RepairControl
                         ShowToast(window, status == 1 ? "自动维修：已开启  Ctrl+Alt+R 开关" : status == 3 ? "联机对局：自动维修已停用" : "录像播放：自动维修已停用");
                     previous = status;
                 }
-                if (toast != IntPtr.Zero && Stopwatch.GetTimestamp() >= hideAt) ShowWindow(toast, 0);
+                if (hideAt != 0 && (!focused || Stopwatch.GetTimestamp() >= hideAt)) {
+                    ShowWindow(toast, 0);
+                    hideAt = 0;
+                }
                 TranslateMessage(ref msg); DispatchMessage(ref msg);
             }
         } catch (Exception error) { log("hotkey controller stopped: " + error.Message); }
@@ -60,24 +64,55 @@ public static class RepairControl
             if (registered) UnregisterHotKey(IntPtr.Zero, KeyId);
             KillTimer(IntPtr.Zero, timer);
             if (toast != IntPtr.Zero) DestroyWindow(toast);
+            if (toastFont != IntPtr.Zero) DeleteObject(toastFont);
+            toast = toastFont = IntPtr.Zero;
+            toastDpi = 0;
+            hideAt = 0;
         }
+    }
+
+    static int WindowDpi(IntPtr game)
+    {
+        try { return Math.Max(96, (int)GetDpiForWindow(game)); }
+        catch (EntryPointNotFoundException) { return 96; } // Pre-Windows 10
+    }
+
+    static Rect ToastBounds(Point origin, int width, int height, int dpi)
+    {
+        int w = Math.Min(360 * dpi / 96, width), h = Math.Min(42 * dpi / 96, height);
+        int inset = 16 * dpi / 96;
+        int x = origin.X + width - w - Math.Min(inset, (width - w) / 2);
+        int y = origin.Y + Math.Min(inset, (height - h) / 2);
+        return new Rect { Left = x, Top = y, Right = x + w, Bottom = y + h };
     }
 
     static void ShowToast(IntPtr game, string text)
     {
-        Rect bounds;
-        if (!GetWindowRect(game, out bounds)) return;
+        Rect client;
+        Point origin = new Point();
+        if (!GetClientRect(game, out client) || client.Right <= 0 || client.Bottom <= 0 ||
+            !ClientToScreen(game, ref origin)) return;
+
+        int dpi = WindowDpi(game);
+        Rect bounds = ToastBounds(origin, client.Right, client.Bottom, dpi);
         if (toast == IntPtr.Zero) {
-            // No activation, no taskbar entry and mouse pass-through. Shown only on state changes.
-            toast = CreateWindowEx(0x080800A8, "STATIC", text, 0x80000201,
-                0, 0, 360, 42, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            // Mouse pass-through, no activation or taskbar entry. Ellipsize in narrow windows.
+            toast = CreateWindowEx(0x080800A8, "STATIC", text, 0x80004201,
+                0, 0, 0, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
             if (toast == IntPtr.Zero) return;
             SetLayeredWindowAttributes(toast, 0, 230, 2);
-            SendMessage(toast, 0x30, GetStockObject(17), new IntPtr(1));
+        }
+        if (toastDpi != dpi) {
+            IntPtr font = CreateFont(-15 * dpi / 96, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, "Microsoft YaHei UI");
+            SendMessage(toast, 0x30, font == IntPtr.Zero ? GetStockObject(17) : font, IntPtr.Zero);
+            if (toastFont != IntPtr.Zero) DeleteObject(toastFont);
+            toastFont = font;
+            toastDpi = dpi;
         }
         SetWindowText(toast, text);
-        SetWindowPos(toast, new IntPtr(-1), Math.Max(bounds.Left, bounds.Right - 385), bounds.Top + 40, 360, 42, 0x50);
-        hideAt = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 3 / 2;
+        SetWindowPos(toast, new IntPtr(-1), bounds.Left, bounds.Top,
+            bounds.Right - bounds.Left, bounds.Bottom - bounds.Top, 0x50);
+        hideAt = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5 / 2;
     }
 
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
@@ -89,7 +124,11 @@ public static class RepairControl
     [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref Message message);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
-    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rectangle);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Rect rectangle);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateFont(int height, int width, int escapement, int orientation, int weight, uint italic, uint underline, uint strikeOut, uint charset, uint output, uint clip, uint quality, uint pitch, string face);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowEx(uint exStyle, string className, string title, uint style, int x, int y, int width, int height, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr argument);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SetWindowText(IntPtr window, string text);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
