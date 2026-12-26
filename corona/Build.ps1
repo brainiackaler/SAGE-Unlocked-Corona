@@ -16,7 +16,7 @@ function Build-Assembly([string]$Output, [string]$Target, [string[]]$Sources, [s
 
 $core = Join-Path $build 'CnCFpsUnlocker.dll'
 $bridge = Join-Path $build 'SAGECorona.1.2.dll'
-$sources = 'AutoZoom.cs', 'TraceHooks.cs', 'StartupZoom.cs', 'AutoRepair.cs', 'RepairControl.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$sources = 'AutoZoom.cs', 'TraceHooks.cs', 'StartupZoom.cs', 'AutoRepair.cs', 'RepairControl.cs', 'ParticleBuffers.cs', 'FrameWait.cs', 'SignatureIndex.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 Build-Assembly $core 'library' (Join-Path $PSScriptRoot '..\src\Unlocker.cs') '/r:System.Core.dll'
 Build-Assembly $bridge 'library' $sources
 Write-Output "Built $core and $bridge"
@@ -35,6 +35,14 @@ if ($LASTEXITCODE -ne 0) { throw 'Inspection failed' }
 if ($LASTEXITCODE -ne 0) { throw 'Camera simulation failed' }
 & $Python -I (Join-Path $tests 'verify_repair.py') $scratch
 if ($LASTEXITCODE -ne 0) { throw 'Auto-repair simulation failed' }
+& $Python -I (Join-Path $tests 'verify_wait.py') $scratch
+if ($LASTEXITCODE -ne 0) { throw 'Frame wait simulation failed' }
+& $Python -I (Join-Path $tests 'verify_particles.py') $scratch
+if ($LASTEXITCODE -ne 0) { throw 'Particle capacity simulation failed' }
+$waitSmoke = Join-Path $build 'NativeWaitSmoke.exe'
+Build-Assembly $waitSmoke 'exe' (Join-Path $tests 'NativeWaitSmoke.cs') "/r:$bridge"
+& $waitSmoke
+if ($LASTEXITCODE -ne 0) { throw 'Frame wait native execution failed' }
 $nativeSmoke = Join-Path $build 'NativeRepairSmoke.exe'
 Build-Assembly $nativeSmoke 'exe' (Join-Path $tests 'NativeRepairSmoke.cs') "/r:$bridge"
 & $nativeSmoke
@@ -45,7 +53,7 @@ $plugin = Join-Path $scratch 'CnCFpsUnlocker.dll'
 Build-Assembly $plugin 'library' (Join-Path $tests 'MockCore.cs')
 Copy-Item -LiteralPath $plugin -Destination (Join-Path $scratch 'CnCFpsUnlocker.original.dll') -Force
 Copy-Item -LiteralPath $bridge -Destination $plugin -Force
-[IO.File]::WriteAllText((Join-Path $scratch 'SAGEUnlocked.ini'), "autozoom=0`nautorepair=0")
+[IO.File]::WriteAllText((Join-Path $scratch 'SAGEUnlocked.ini'), "autozoom=0`nautorepair=0`nframewait=0`nparticlecapacity=0")
 foreach ($marker in 'delegated.txt', 'SAGEAutoZoom.log') {
     [IO.File]::WriteAllText((Join-Path $scratch $marker), '')
 }

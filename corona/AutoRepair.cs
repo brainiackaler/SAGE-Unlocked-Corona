@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -189,16 +188,15 @@ public static class AutoRepair
 
     public static void Install(string dir)
     {
+        Install(dir, new Lazy<ExtensionImage>(() => new ExtensionImage()));
+    }
+
+    internal static void Install(string dir, Lazy<ExtensionImage> game)
+    {
         string ini = Path.Combine(dir, "SAGEUnlocked.ini");
         if (!EnabledInConfig(File.Exists(ini) ? File.ReadAllText(ini) : "")) return;
-        ProcessModule module = Process.GetCurrentProcess().MainModule;
-        string name = Path.GetFileName(module.FileName);
-        if (IntPtr.Size != 4 || (!name.Equals("ra3_1.12.game", StringComparison.OrdinalIgnoreCase) && !name.Equals("ra3_1.13.game", StringComparison.OrdinalIgnoreCase)))
-            throw new InvalidDataException("Auto repair supports RA3 1.12/1.13 only");
-        byte[] file = File.ReadAllBytes(module.FileName);
-        uint imageBase = BitConverter.ToUInt32(file, BitConverter.ToInt32(file, 0x3C) + 52);
-        if (module.BaseAddress.ToInt64() != imageBase) throw new InvalidDataException("Unexpected game relocation");
-        Sites s = Inspect(AutoZoom.MapImage(file), imageBase);
+        uint imageBase = game.Value.Base;
+        Sites s = Inspect(game.Value.Bytes, imageBase);
         byte[] original = { 0x51, 0x53, 0x56, 0x8B, 0xF1 }, live = new byte[5];
         Marshal.Copy((IntPtr)s.Frame, live, 0, 5);
         bool pristine = true;
