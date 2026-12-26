@@ -10,8 +10,9 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
-[assembly: AssemblyTitle("RA3 single-player camera and auto-repair extensions")]
+[assembly: AssemblyTitle("RA3 renderer, camera and single-player repair extensions")]
 [assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
 
 namespace SAGEUnlocked
 {
@@ -35,12 +36,50 @@ namespace SAGEUnlocked
             }
             if (result == 1)
             {
-                try { AutoZoom.Install(dir); }
+                // Lazily share one game image across all enabled extensions.
+                var game = new Lazy<ExtensionImage>(() => {
+                    var mapped = new ExtensionImage();
+                    AutoZoom.Log(dir, "RA3 x86 image bytes=" + mapped.Bytes.Length +
+                        ", large address aware=" + mapped.LargeAddress + ", OS64=" + Environment.Is64BitOperatingSystem);
+                    return mapped;
+                });
+                try { FrameWait.Install(dir, game); }
+                catch (Exception error) { AutoZoom.Log(dir, "Frame wait setup: " + error.Message); }
+                try { ParticleBuffers.Install(dir, game); }
+                catch (Exception error) { AutoZoom.Log(dir, "Particle buffer setup: " + error.Message); }
+                try { AutoZoom.Install(dir, game); }
                 catch (Exception error) { AutoZoom.Log(dir, "AutoZoom disabled: " + error.Message); }
-                try { AutoRepair.Install(dir); }
+                try { AutoRepair.Install(dir, game); }
                 catch (Exception error) { AutoZoom.Log(dir, "AutoRepair disabled: " + error.Message); }
             }
             return result;
+        }
+    }
+}
+
+// Scoped to one load. Do not keep the executable or its mapped copy alive during play.
+internal sealed class ExtensionImage
+{
+    internal readonly uint Base;
+    internal readonly byte[] Bytes;
+    internal readonly bool LargeAddress;
+
+    internal ExtensionImage()
+    {
+        if (IntPtr.Size != 4) throw new InvalidDataException("Only 32-bit RA3 is supported");
+        using (Process process = Process.GetCurrentProcess())
+        using (ProcessModule module = process.MainModule)
+        {
+            string name = Path.GetFileName(module.FileName);
+            if (!name.Equals("ra3_1.12.game", StringComparison.OrdinalIgnoreCase) &&
+                !name.Equals("ra3_1.13.game", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Only Red Alert 3 1.12/1.13 is supported");
+            Bytes = AutoZoom.ReadImage(module.FileName, module.ModuleMemorySize);
+            int pe = BitConverter.ToInt32(Bytes, 0x3C);
+            LargeAddress = (BitConverter.ToUInt16(Bytes, pe + 22) & 0x20) != 0;
+            Base = BitConverter.ToUInt32(Bytes, pe + 52);
+            if (module.BaseAddress.ToInt64() != Base) throw new InvalidDataException("Unexpected game relocation");
+            SignatureIndex.Prepare(Bytes);
         }
     }
 }
@@ -58,7 +97,12 @@ public static class AutoZoom
         catch { }
     }
 
-    static string ReadIni(string path, string key)
+    public static bool RenderEnabled(string value)
+    {
+        return String.IsNullOrEmpty(value) || value == "1";
+    }
+
+    internal static string ReadIni(string path, string key)
     {
         foreach (string line in File.ReadAllLines(path))
         {
@@ -71,38 +115,87 @@ public static class AutoZoom
         return "";
     }
 
-    // Mapping uses the file's PE section headers, not assumptions about file offsets.
+    // Read straight into the mapped image. In a 32-bit process a second full
+    // copy of the file can occupy a substantial contiguous block until a GC.
+    public static byte[] ReadImage(string path, int expectedSize = 0)
+    {
+        using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            return MapSections(input, expectedSize);
+    }
+
     public static byte[] MapImage(byte[] file)
     {
-        int pe = BitConverter.ToInt32(file, 0x3C), optional = pe + 24;
-        if (BitConverter.ToUInt16(file, 0) != 0x5A4D || BitConverter.ToUInt32(file, pe) != 0x4550 ||
-            BitConverter.ToUInt16(file, optional) != 0x10B)
-            throw new InvalidDataException("Only a 32-bit PE game is supported");
-        byte[] image = new byte[BitConverter.ToInt32(file, optional + 56)];
-        Buffer.BlockCopy(file, 0, image, 0, BitConverter.ToInt32(file, optional + 60));
-        int section = optional + BitConverter.ToUInt16(file, pe + 20);
-        for (int i = 0; i < BitConverter.ToUInt16(file, pe + 6); i++, section += 40)
+        using (var input = new MemoryStream(file, false))
+            return MapSections(input, 0);
+    }
+
+    static void ReadRange(Stream input, int start, byte[] image, int target, int count)
+    {
+        if (start < 0 || target < 0 || count < 0 ||
+            start > input.Length - count || target > image.Length - count)
+            throw new InvalidDataException("Section outside file or image");
+        input.Position = start;
+        while (count != 0)
         {
-            int size = BitConverter.ToInt32(file, section + 16), raw = BitConverter.ToInt32(file, section + 20);
-            if (size > 0) Buffer.BlockCopy(file, raw, image, BitConverter.ToInt32(file, section + 12), size);
+            int read = input.Read(image, target, count);
+            if (read == 0) throw new EndOfStreamException();
+            target += read;
+            count -= read;
+        }
+    }
+
+    static byte[] MapSections(Stream input, int expectedSize)
+    {
+        byte[] head = new byte[88]; // PE signature, COFF header and start of optional header
+        ReadRange(input, 0, head, 0, 64);
+        if (BitConverter.ToUInt16(head, 0) != 0x5A4D)
+            throw new InvalidDataException("Missing DOS header");
+        int pe = BitConverter.ToInt32(head, 0x3C);
+        ReadRange(input, pe, head, 0, head.Length);
+        int optional = BitConverter.ToUInt16(head, 20);
+        if (pe < 64 || BitConverter.ToUInt32(head, 0) != 0x4550 ||
+            BitConverter.ToUInt16(head, 4) != 0x14C || optional < 64 || BitConverter.ToUInt16(head, 24) != 0x10B)
+            throw new InvalidDataException("Only an x86 PE game is supported");
+        int count = BitConverter.ToUInt16(head, 6);
+        int size = BitConverter.ToInt32(head, 80), headers = BitConverter.ToInt32(head, 84);
+        long table = (long)pe + 24 + optional;
+        if (table + count * 40 > headers || headers > input.Length || size < headers ||
+            (expectedSize != 0 && size != expectedSize))
+            throw new InvalidDataException("Invalid game image dimensions");
+        byte[] image = new byte[size];
+        ReadRange(input, 0, image, 0, headers);
+        for (int i = 0, section = (int)table; i < count; ++i, section += 40)
+        {
+            int length = BitConverter.ToInt32(image, section + 16);
+            if (length == 0) continue;
+            int target = BitConverter.ToInt32(image, section + 12);
+            if (target < headers) throw new InvalidDataException("Section overlaps game headers");
+            ReadRange(input, BitConverter.ToInt32(image, section + 20), image, target, length);
         }
         return image;
     }
 
     public static int FindUnique(byte[] image, string pattern)
     {
-        string[] parts = pattern.Split(' ');
+        int hit;
+        if (SignatureIndex.TryFind(image, pattern, out hit)) return hit;
+        int[] expected = SignatureIndex.Parse(pattern);
+        int anchor = Array.FindIndex(expected, b => b >= 0);
+        if (anchor < 0) throw new InvalidDataException("Empty or wildcard-only signature");
         int result = -1;
-        for (int i = 0; i <= image.Length - parts.Length; i++)
+        int last = image.Length - expected.Length;
+        for (int i = 0; i <= last; i++)
         {
+            i = Array.IndexOf(image, (byte)expected[anchor], i + anchor, last - i + 1) - anchor;
+            if (i < 0) break;
             bool match = true;
-            for (int j = 0; j < parts.Length; j++)
-                if (parts[j] != "??" && image[i + j] != byte.Parse(parts[j], NumberStyles.HexNumber)) { match = false; break; }
+            for (int j = anchor + 1; j < expected.Length; j++)
+                if (expected[j] >= 0 && image[i + j] != expected[j]) { match = false; break; }
             if (!match) continue;
-            if (result >= 0) throw new InvalidDataException("Camera pattern was ambiguous");
+            if (result >= 0) throw new InvalidDataException("Game signature was ambiguous");
             result = i;
         }
-        if (result < 0) throw new InvalidDataException("Camera pattern was not found");
+        if (result < 0) throw new InvalidDataException("Game signature was not found");
         return result;
     }
 
@@ -129,20 +222,18 @@ public static class AutoZoom
 
     public static void Install(string dir)
     {
+        Install(dir, new Lazy<ExtensionImage>(() => new ExtensionImage()));
+    }
+
+    internal static void Install(string dir, Lazy<ExtensionImage> game)
+    {
         string ini = Path.Combine(dir, "SAGEUnlocked.ini");
         if (ReadIni(ini, "autozoom") != "1") { Log(dir, "autozoom=0, original behavior"); return; }
         float factor;
         if (!float.TryParse(ReadIni(ini, "zoom"), NumberStyles.Float, CultureInfo.InvariantCulture, out factor) || factor <= 1 || factor > 1.5f)
             throw new InvalidDataException("autozoom requires zoom between 1 and 1.5");
-        ProcessModule module = Process.GetCurrentProcess().MainModule;
-        string name = Path.GetFileName(module.FileName);
-        if (!name.Equals("ra3_1.12.game", StringComparison.OrdinalIgnoreCase) && !name.Equals("ra3_1.13.game", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Only Red Alert 3 1.12/1.13 is supported");
-        byte[] file = File.ReadAllBytes(module.FileName);
-        uint imageBase = BitConverter.ToUInt32(file, BitConverter.ToInt32(file, 0x3C) + 52);
-        if (IntPtr.Size != 4 || module.BaseAddress.ToInt64() != imageBase)
-            throw new InvalidDataException("Unexpected process architecture or relocation");
-        byte[] image = MapImage(file);
+        uint imageBase = game.Value.Base;
+        byte[] image = game.Value.Bytes;
         uint site = imageBase + (uint)FindUnique(image, ResetPattern) + 12;
         uint network = BitConverter.ToUInt32(image, FindUnique(image, NetworkPattern) + 2);
         byte[] live = new byte[OriginalCall.Length];
@@ -183,11 +274,17 @@ public static class AutoZoom
         try
         {
             int seen = 0;
-            int applied = 0;
+            int applied = 0, recorded = 0;
             while (true)
             {
                 Thread.Sleep(500);
                 TraceHooks.Report(dir, data);
+                int count = ParticleBuffers.Recoveries;
+                if (count != recorded)
+                {
+                    recorded = count;
+                    Log(dir, "Particle capacity recoveries=" + count);
+                }
                 int appliedNow=Marshal.ReadInt32((IntPtr)(data+0x60));
                 if(appliedNow!=applied) {
                     applied=appliedNow;
